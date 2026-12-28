@@ -545,6 +545,7 @@ class RackProcessor extends Base {
     else if (d.type === 'cut') { this.cut = d.on; if (!d.on) this.hot = 0; }
     else if (d.type === 'learn') { this.aec.reset(); this.aec.learn = Math.round(1.5 * this.sr); }
     else if (d.type === 'measure') this.startMeasure();
+    else if (d.type === 'tone') this.tone = Math.round(2 * this.sr);
   }
   startMeasure() {                                             // three chirps, 0.4 s apart; the mic is recorded for 1.4 s
     const sr = this.sr, len = Math.round(0.01 * sr), burst = new Float32Array(len);
@@ -589,6 +590,11 @@ class RackProcessor extends Base {
       if (ms.i >= ms.mic.length) { this.port.postMessage({ type: 'measure', mic: ms.mic, burst: ms.burst, starts: ms.starts, sr: this.sr }); this.meas = null; }
     } else if (cancel && this.aec.learn > 0) {
       for (let i = 0; i < n; i++) { const v = 0.05 * this.rnd(); L[i] = v; R[i] = v; }
+    }
+    // test tone: 440 Hz at -12 dBFS for 2 s, in place of everything else
+    if (this.tone > 0) {
+      for (let i = 0; i < n; i++) { const v = 0.25 * Math.sin(2 * Math.PI * 440 * (this.toneT = (this.toneT || 0) + 1) / this.sr); L[i] = v; R[i] = v; }
+      this.tone -= n; this.cut = false; this.hot = 0;
     }
     // feedback guard: the limiter working hard for 0.4 s with no break cuts the output
     let hot = false;

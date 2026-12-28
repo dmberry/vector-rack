@@ -1,5 +1,6 @@
 // Vector Rack touch test: headless Chrome emulating an iPhone, driven by Input.dispatchTouchEvent over the DevTools protocol.
-// Run from the project root: node test/touch.mjs   (env PORT to change the server port, default 8460)
+// Run from the project root: node test/touch.mjs
+// env: PORT (server, default 8460) · ONLY=2,8 (run some cases) · TRACE=1 (pointer-event trace on failure) · RADIUS (touch radius, default 2) · GRIPX (case 8)
 // Starts its own python3 http.server and Chrome, prints PASS/FAIL per case, exits 1 on any failure.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -66,7 +67,8 @@ async function waitFor(expr, ms = 5000) {
 }
 
 // ---------- touch ----------
-const pt = (x, y, id = 1) => ({ x, y, id, radiusX: 2, radiusY: 2, force: 1 });
+const RADIUS = +(process.env.RADIUS ?? 2);
+const pt = (x, y, id = 1) => (RADIUS ? { x, y, id, radiusX: RADIUS, radiusY: RADIUS, force: 1 } : { x, y, id });
 const touch = (type, pts) => send('Input.dispatchTouchEvent', { type, touchPoints: pts });
 async function tap(x, y) { await touch('touchStart', [pt(x, y)]); await sleep(30); await touch('touchEnd', []); await sleep(120); }
 async function drag(x, y, dx, dy, steps = 8) {
@@ -88,15 +90,24 @@ async function reset() {
   await send('Page.reload', { ignoreCache: true });
   const ok = await waitFor(`!window.__old && document.readyState === 'complete' && !!window.__vr`, 8000);
   if (!ok) throw new Error('page did not load after reload');
-  await ev(`window.scrollTo(0, 0); true`);
+  await ev(`window.scrollTo(0, 0); window.__log = []; for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'lostpointercapture']) document.addEventListener(t, (e) => { const g = e.target.closest ? e.target : e.target.parentElement; window.__log.push(t + ':' + (e.pointerType || '') + ':' + (g && g.className && typeof g.className === 'string' ? g.className.split(' ')[0] : g && g.tagName) + ':' + Math.round(e.clientY)); }, true); true`);
   await sleep(150);
 }
+// a compact trace of the pointer events since the last reset, for failure notes
+async function trace() {
+  const l = await ev('window.__log');
+  const out = [];
+  for (const x of l) { const [t, ...rest] = x.split(':'); const last = out[out.length - 1]; if (t === 'pointermove' && last && last.startsWith('pointermove')) { out[out.length - 1] = 'pointermove…:' + rest.join(':'); continue; } out.push(x); }
+  return out.join(' | ');
+}
+const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
 
 // ---------- cases ----------
 const results = [];
 async function run(name, fn) {
+  if (ONLY && !ONLY.includes(name.split(' ')[0])) return;
   try { await reset(); const note = await fn(); results.push({ name, ok: true, note: note || '' }); }
-  catch (e) { results.push({ name, ok: false, note: e.message }); }
+  catch (e) { let t = ''; try { t = await trace(); } catch {} results.push({ name, ok: false, note: e.message + (process.env.TRACE && t ? '\n      events: ' + t : '') }); }
   const r = results[results.length - 1];
   console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${name}${r.note ? '  — ' + r.note : ''}`);
 }
@@ -191,28 +202,31 @@ async function main() {
   await run('7 ▾ preset menu applies a preset', async () => {
     const { PRESETS, TYPES } = await ev(`import('./presets.js').then((m) => ({ PRESETS: m.PRESETS, TYPES: JSON.parse(JSON.stringify(window.__vr.TYPES)) }))`);
     const p = PRESETS.plate[0];
-    const want = { ...Object.fromEntries(TYPES.plate.params.map((q) => [q[0], q[4]])), ...p.params };
+    // since 0.1.2 the app applies a preset with Mix forced to 100% (app.js, the preset menu in card()), so mix is checked as 1
+    const want = { ...Object.fromEntries(TYPES.plate.params.map((q) => [q[0], q[4]])), ...p.params, mix: 1 };
     await tapEl(`${FX(0)}.querySelector('.pre')`);
     expect(await waitFor(`!!document.querySelector('.menu')`, 1500), 'no .menu appeared');
     await tapEl(`[...document.querySelectorAll('.menu button')].find((b) => b.querySelector('b').textContent === ${JSON.stringify(p.name)})`);
     const got = (await S('.chain[0].params'));
     const bad = Object.keys(want).filter((k) => got[k] !== want[k]);
     expect(!bad.length, `params differ from preset "${p.name}": ` + bad.map((k) => `${k} ${got[k]}≠${want[k]}`).join(', '));
-    return `"${p.name}" applied`;
+    return `"${p.name}" applied (preset mix ${p.params.mix}, app sets 1)`;
   });
 
+  // touches the centre of the grip, where the ⋮⋮ glyph is drawn. GRIPX=n touches n px in from the grip's left edge instead.
   await run('8 drag card by grip reorders', async () => {
     const before = (await S('.chain')).map((c) => c.type);
-    const g = await at(`${FX(0)}.querySelector('.grip')`, 'start');
-    // the grip sits under the sticky top bar after block:start; scroll so the grip is just below the bar
+    await at(`${FX(0)}.querySelector('.grip')`, 'start');
+    // block:start leaves the grip under the sticky top bar; scroll so it sits just below the bar
     await ev(`(() => { const top = document.querySelector('.top').getBoundingClientRect().bottom; const b = ${FX(0)}.querySelector('.grip').getBoundingClientRect(); window.scrollBy(0, b.top - top - 20); return true; })()`);
     await sleep(100);
-    const pos = await ev(`(() => { const c = (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }; return { g: c(${FX(0)}.querySelector('.grip')), l: c(document.querySelector('.link[data-at="2"]')), vh: innerHeight }; })()`);
-    void g;
+    const pos = await ev(`(() => { const c = (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }; const gr = ${FX(0)}.querySelector('.grip').getBoundingClientRect(); return { g: c(${FX(0)}.querySelector('.grip')), gl: gr.left, l: c(document.querySelector('.link[data-at="2"]')), vh: innerHeight }; })()`);
     const targetY = Math.min(pos.l.y, pos.vh - 45);
-    await drag(pos.g.x, pos.g.y, 0, targetY - pos.g.y, 14);
+    const gx = process.env.GRIPX ? pos.gl + +process.env.GRIPX : pos.g.x;
+    await drag(gx, pos.g.y, 0, targetY - pos.g.y, 14);
     const after = (await S('.chain')).map((c) => c.type);
-    expect(after.join() !== before.join(), `order unchanged: ${before.join(',')} (grip y ${pos.g.y.toFixed(0)}, link[2] y ${pos.l.y.toFixed(0)}, released at ${targetY.toFixed(0)})`);
+    const down = (await ev('window.__log')).find((x) => x.startsWith('pointerdown'));
+    expect(after.join() !== before.join(), `order unchanged: ${before.join(',')}; touch at (${gx.toFixed(0)}, ${pos.g.y.toFixed(0)}) went to ${down ? down.split(':')[2] : 'nothing'}`);
     expect(after.join() === [before[1], before[0]].join(), `order ${before.join(',')} → ${after.join(',')}, expected ${before[1]},${before[0]}`);
     return `${before.join(',')} → ${after.join(',')}`;
   });

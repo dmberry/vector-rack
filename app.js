@@ -1,7 +1,8 @@
 // Vector Rack: the page. Copyright (C) 2026 David M. Berry. SPDX-License-Identifier: GPL-3.0-or-later
 import { PRESETS } from './presets.js';
+import { openTuner } from './tuner.js';
 
-export const VERSION = '0.1.2';
+export const VERSION = '0.1.4';
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
@@ -64,7 +65,13 @@ async function start() {
       } catch {}
     }
     A.src = ctx.createMediaStreamSource(A.stream);
-    A.src.connect(node); node.connect(ctx.destination);
+    A.src.connect(node);
+    if (S.out === 'element') {                                 // through an <audio> element: slower, but iOS may send it to the loudspeaker
+      const dest = ctx.createMediaStreamDestination();
+      node.connect(dest);
+      A.el = new Audio(); A.el.playsInline = true; A.el.srcObject = dest.stream;
+      await A.el.play();
+    } else node.connect(ctx.destination);
     await ctx.resume();
     A.running = true;
     sendChain(); sendAec();
@@ -78,14 +85,17 @@ async function start() {
   paintTop();
 }
 async function stop() {
+  if (A.closeTuner) A.closeTuner();
   A.running = false;
   if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
+  if (A.el) { try { A.el.pause(); } catch {} A.el.srcObject = null; A.el = null; }
   if (A.ctx) try { await A.ctx.close(); } catch {}
   A.ctx = A.node = A.stream = A.src = null;
   paintTop();
 }
 async function remic() {                                       // a change between Safari's canceller and none needs a new mic stream
   if (!A.running) return;
+  if (A.closeTuner) A.closeTuner();
   const s = await getMic();
   if (A.src) A.src.disconnect();
   if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
@@ -219,6 +229,9 @@ function knob(p, get, set, accent, label) {
   k.paint = paint;
   return k;
 }
+// iOS Safari does not always honour touch-action, so a finger on a knob or a grip stops the page scrolling here
+document.addEventListener('touchstart', (e) => { if (e.target.closest && e.target.closest('.knob, .grip')) e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.target.closest && e.target.closest('.knob, .grip')) e.preventDefault(); }, { passive: false });
 function tap(node, fn) {                                       // a click that works the same for a finger and a mouse
   node.addEventListener('click', (e) => { e.stopPropagation(); fn(e); });
   return node;
@@ -263,7 +276,7 @@ function card(c, i) {
   const T = TYPES[c.type], f = el('div', 'fx' + (c.on ? '' : ' off'));
   f.dataset.id = c.id;
   const sh = el('div', 'sh');
-  const grip = el('span', 'grip', '⋮⋮'); grip.setAttribute('aria-label', 'Drag to reorder');
+  const grip = el('button', 'grip', '⋮⋮'); grip.setAttribute('aria-label', 'Drag to reorder');
   const led = el('button', 'led'); led.setAttribute('aria-label', c.on ? 'Bypass this effect' : 'Turn this effect on');
   tap(led, () => { c.on = !c.on; changed(true); });
   const pre = el('button', 'pre', '▾'); pre.setAttribute('aria-label', 'Presets');
@@ -395,7 +408,9 @@ tap($('about'), () => {
     <div style="color:#8d8c84;font-size:11px;margin-top:10px">GPL-3.0-or-later · <a style="color:#d9aa3f" href="https://github.com/dmberry/vector-rack">source</a></div>
     <div style="margin-top:16px;font:700 9px var(--mono);letter-spacing:.12em;color:#6f7a99">IPHONE AUDIO SESSION</div>
     <div class="seg" id="sess" style="margin-top:6px"><span>SESSION</span><button data-v="auto">Auto</button><button data-v="record">Play+Rec</button><button data-v="reroute">Reroute</button></div>
-    <div style="color:#8d8c84;font-size:11px;margin-top:6px">If the sound comes from the earpiece (a phone icon in the status bar), try another session. It applies the next time you tap ▶.</div>
+    <div style="color:#8d8c84;font-size:11px;margin-top:6px">If there is no sound from the loudspeaker: play the Test Tone; try Output: Media element; try another Session. Each change restarts the audio.</div>
+    <div class="seg" id="outp" style="margin-top:8px"><span>OUTPUT</span><button data-v="direct">Direct</button><button data-v="element">Media element</button></div>
+    <div><button class="btn" id="tonebtn" style="margin-top:8px">TEST TONE · 440 Hz</button></div>
     <div id="afacts" style="font:500 10px var(--mono);color:#a7acb8;margin-top:10px;text-align:left;white-space:pre-wrap"></div>
     <button class="btn" style="margin-top:16px" id="aboutx">CLOSE</button></div>`;
   p.classList.add('open');
@@ -403,6 +418,10 @@ tap($('about'), () => {
   const paintSess = () => { for (const b of $('sess').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === S.session); };
   for (const b of $('sess').querySelectorAll('button')) tap(b, async () => { S.session = b.dataset.v; save(); paintSess(); if (A.running) { await stop(); await start(); } facts(); });
   paintSess();
+  const paintOut = () => { for (const b of $('outp').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === (S.out || 'direct')); };
+  for (const b of $('outp').querySelectorAll('button')) tap(b, async () => { S.out = b.dataset.v; save(); paintOut(); if (A.running) { await stop(); await start(); } facts(); });
+  paintOut();
+  tap($('tonebtn'), () => { if (!A.running) { status('Tap ▶ first, then Test Tone.'); return; } post({ type: 'tone' }); });
   const facts = () => {
     const as = navigator.audioSession, c = A.ctx, tr = A.stream && A.stream.getAudioTracks()[0], st = tr && tr.getSettings ? tr.getSettings() : {};
     $('afacts').textContent = [
@@ -415,7 +434,12 @@ tap($('about'), () => {
   };
   facts();
 });
-$('tune').hidden = true;                                       // the tuner is not built yet
+// the tuner mutes the rack's output while it is open, as a pedal tuner does
+tap($('tune'), () => {
+  if (!A.running) { status('Start the rack first, then TUNE.'); return; }
+  post({ type: 'cut', on: true });
+  A.closeTuner = openTuner({ ctx: A.ctx, source: A.src, overlay: $('tuner'), onClose: () => { A.closeTuner = null; post({ type: 'cut', on: A.cut }); } });
+});
 
 buildMeters(); render(); paintTop(); requestAnimationFrame(frame);
 window.__vr = { S, A, render, TYPES };

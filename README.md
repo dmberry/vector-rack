@@ -1,7 +1,7 @@
 # Vector Rack
 
 **Author:** David M. Berry
-**Version:** 0.1.2
+**Version:** 0.1.4
 **Licence:** GPL-3.0-or-later
 **Live:** https://dmberry.github.io/vector-rack/
 
@@ -12,6 +12,7 @@ All the audio runs in one `AudioWorklet` at Web Audio's 128-sample block. The ra
 - **Effects.** Reverb (an eight-line feedback delay network), Plate (Dattorro 1997, in 2020s, 1980s and 1970s colours), Hall (a longer network whose delays wander) and Delay (damped, optionally ping-pong), ported sample by sample from [Abliterator](https://github.com/vector-lab-tools/abliterator)'s `postfx.py`, with its presets. Add one with the + on any cable, drag ⋮⋮ to reorder, the blue light bypasses, ▾ for presets, double-tap a knob for its default.
 - **Echo cancel.** A partitioned-block frequency-domain adaptive filter (the multidelay filter) whose block is the render quantum, so it adds no delay. Its reference is the rack's own output, delayed by the measured round trip. Learn plays 1.5 s of quiet noise to train it; Safari switches to the browser's own echo cancellation for comparison. On the speaker the output is mono, so there is one echo path to learn.
 - **Dry.** Off by default: only the effects are heard, the dry voice is subtracted exactly, and latency shows only as pre-delay.
+- **Tune.** A guitar tuner (YIN pitch detection, A4 adjustable 430 to 450 Hz) that mutes the rack's output while it is open.
 - **Safety.** BYPASS skips the chain. CUT mutes the output in 5 ms. If the output stays near full level for 0.4 s the rack cuts itself and says so. A limiter holds peaks under −0.45 dBFS.
 
 Open the link in Safari on the iPhone, tap ▶ and allow the microphone. Use headphones first; on the speaker, tap Measure, then let the echo canceller learn.
