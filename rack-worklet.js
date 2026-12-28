@@ -7,9 +7,9 @@
 // buffers more than that block, so the rack adds no latency of its own.
 //
 // The reverb, plate, hall and delay are Abliterator's (backend/abliterator/postfx.py), written
-// again sample by sample. The plate and hall wander on a 32-bit hash where Abliterator uses
-// splitmix64, so their 1980s and 1970s colours do not match Abliterator's bit for bit; reverb,
-// delay and the 2020s plate do (test/dsp.test.mjs).
+// again sample by sample. Every effect and colour matches Abliterator to rounding
+// (test/dsp.test.mjs), with one difference: Abliterator holds pre-delays and delay times to at
+// least 5 ms (its CHUNK); here they are exact.
 //
 // The echo canceller is a partitioned-block frequency-domain adaptive filter (the multidelay
 // filter of Soo and Pang 1990, with one partition constrained per block as Speex does). Its block
@@ -41,25 +41,26 @@ const onepole = (hz, fs) => 1 - Math.exp(-2 * Math.PI * Math.min(hz, fs / 2 - 1)
 const dampHz = (d) => 20000 * Math.pow(1.5 / 20, d);          // 0: 20 kHz, 1: 1.5 kHz
 const shelf = (hf, len, decay, fs) => Math.pow(10, -3 * len * (1 / hf - 1) / (decay * fs));
 
-function hrand(k) {                                            // a uniform value in [-1, 1) for an integer key
-  let h = k | 0;
-  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
-  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
-  h ^= h >>> 16;
-  return (h >>> 0) / 2147483648 - 1;
+const U64 = (1n << 64n) - 1n;
+function hrand(key) {                                          // a uniform value in [-1, 1) for a uint64 key: splitmix64's finaliser, as Abliterator's _rand
+  let z = (key * 0x9E3779B97F4A7C15n) & U64;
+  z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & U64;
+  z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & U64;
+  z ^= z >> 31n;
+  return Number(z >> 11n) * 2 ** -52 - 1;
 }
 
-class Wander {                                                 // a new random value every seg samples, joined smoothly
-  constructor(seg, key) { this.seg = seg; this.key = key; this.k = -1; this.r0 = 0; this.r1 = 0; }
+class Wander {                                                 // a new random value every seg samples, joined by raised cosines; row is Abliterator's key row (row << 40)
+  constructor(seg, row) { this.seg = seg; this.key = BigInt(row) << 40n; this.k = -2; this.r0 = 0; this.r1 = 0; }   // -2: the first call draws both ends
   at(t) {
     const k = Math.floor(t / this.seg);
     if (k !== this.k) {
-      this.r0 = k === this.k + 1 ? this.r1 : hrand(this.key * 7919 + k);
-      this.r1 = hrand(this.key * 7919 + k + 1);
+      this.r0 = k === this.k + 1 ? this.r1 : hrand(this.key + BigInt(k));
+      this.r1 = hrand(this.key + BigInt(k + 1));
       this.k = k;
     }
     const f = (t - k * this.seg) / this.seg;
-    return this.r0 + (this.r1 - this.r0) * f * f * (3 - 2 * f);
+    return this.r0 + (this.r1 - this.r0) * (0.5 - 0.5 * Math.cos(Math.PI * f));   // raised cosine, as Abliterator's _wander
   }
 }
 
@@ -182,10 +183,11 @@ class Hall extends Reverb {
   tables(down) {
     const fs = this.sr / down, s = this.sr / SR0;
     this.down = down;
-    this.base = Hall.LENS.map((l) => down === 1 ? Math.round(l * s) : Math.round(l * s / down));
+    const even = (x) => (Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x));   // half to even, as numpy
+    this.base = Hall.LENS.map((l) => down === 1 ? Math.round(l * s) : even(l * s / down));
     this.depth = Hall.DEPTH.map((d) => d / 1000 * this.sr / down);
-    this.sw = Hall.RATES.map((r, j) => new Wander(Math.round(fs / r), j + 1));
-    this.fw = Hall.RATES.map((r, j) => new Wander(Math.round(fs / (FLUTTER_HZ * (1 + 0.11 * j))), j + 9));
+    this.sw = Hall.RATES.map((r, j) => new Wander(Math.round(fs / r), j));
+    this.fw = Hall.RATES.map((r, j) => new Wander(Math.round(fs / (FLUTTER_HZ * (1 + 0.11 * j))), j + 8));
   }
   changed() {
     const p = this.p, c = COLOURS[Math.max(0, Math.min(2, Math.round(p.colour)))];
@@ -257,6 +259,8 @@ class Plate extends FX {
     this.down = 1; this.dn = new Band(); this.uL = new Band(); this.uR = new Band();
     this.key = '';
     this.wet = [0, 0];
+    this.lines = [[this.d1[0], this.ap2[0], this.d2[0]], [this.d1[1], this.ap2[1], this.d2[1]]];
+    this.cross = [0, 0];
   }
   clear() {
     for (const r of [this.pre, ...this.ins, ...this.ap1, ...this.d1, ...this.ap2, ...this.d2]) r.clear();
@@ -275,7 +279,7 @@ class Plate extends FX {
       this.gin = Plate.IN.map(([, g]) => g);
       this.L = { ap1: Plate.AP1.map((l) => Math.round(l * sc)), d1: Plate.D1.map((l) => Math.round(l * sc)), ap2: Plate.AP2.map((l) => Math.round(l * sc)), d2: Plate.D2.map((l) => Math.round(l * sc)) };
       this.taps = [Plate.TL, Plate.TR].map((t) => t.map(([h, e, o, s]) => [h, e, Math.round(o * sc), s]));
-      this.segs = [...Plate.WANDER_HZ.map((r, h) => new Wander(Math.round(fs / r), 20 + h)), new Wander(Math.round(fs / FLUTTER_HZ), 22), new Wander(Math.round(fs / (FLUTTER_HZ * 1.23)), 23)];
+      this.segs = [...Plate.WANDER_HZ.map((r, h) => new Wander(Math.round(fs / r), 2 + h)), new Wander(Math.round(fs / FLUTTER_HZ), 4), new Wander(Math.round(fs / (FLUTTER_HZ * 1.23)), 5)];
       this.key = key;
     }
     const L = this.L, total = [L.ap1, L.d1, L.ap2, L.d2].reduce((s, v) => s + v[0] + v[1], 0);
@@ -292,12 +296,12 @@ class Plate extends FX {
       const r = this.ins[i], d = this.ind[i], g = this.gin[i], sd = r.past(d), s = flush(v - g * sd);
       r.write(s); v = g * s + sd;
     }
-    const lines = [[this.d1[0], this.ap2[0], this.d2[0]], [this.d1[1], this.ap2[1], this.d2[1]]];
+    const lines = this.lines, tl = this.taps[0], tr = this.taps[1];
     let wl = 0, wr = 0;                                         // output taps, read before this sample's writes
-    for (const [h, e, o, s] of this.taps[0]) wl += s * lines[h][e].past(o);
-    for (const [h, e, o, s] of this.taps[1]) wr += s * lines[h][e].past(o);
-    const gain = this.gain, g1 = 0.7, g2 = this.g2, a = this.a;
-    const cross = [this.d2[1].past(L.d2[1]) * gain, this.d2[0].past(L.d2[0]) * gain];
+    for (let i = 0; i < 7; i++) { const t = tl[i]; wl += t[3] * lines[t[0]][t[1]].past(t[2]); }
+    for (let i = 0; i < 7; i++) { const t = tr[i]; wr += t[3] * lines[t[0]][t[1]].past(t[2]); }
+    const gain = this.gain, g1 = 0.7, g2 = this.g2, a = this.a, cross = this.cross;
+    cross[0] = this.d2[1].past(L.d2[1]) * gain; cross[1] = this.d2[0].past(L.d2[0]) * gain;
     const ph = 2 * Math.PI * Plate.RATE * t / fs, exc = this.p.mod * Plate.EXC * (this.sr / SR0) / this.down;
     for (let h = 0; h < 2; h++) {
       let lfo = h === 0 ? Math.sin(ph) : Math.cos(ph);
