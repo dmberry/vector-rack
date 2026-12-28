@@ -2,7 +2,7 @@
 import { PRESETS } from './presets.js';
 import { openTuner } from './tuner.js';
 
-export const VERSION = '0.1.6';
+export const VERSION = '0.1.7';
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
