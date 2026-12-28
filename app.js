@@ -2,7 +2,7 @@
 import { PRESETS } from './presets.js';
 import { openTuner } from './tuner.js';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const MAX_FX = 8;
 
@@ -24,14 +24,14 @@ function initial() {
   return {
     chain: [fresh('plate'), fresh('delay')],
     aec: { engine: 'rack', on: true, strength: 0.5, tail: 80, path: 0, suppress: 0.6, auto: true },
-    monitor: 'speaker', dry: false, measured: null, session: 'record', v: 3,
+    monitor: 'speaker', dry: false, measured: null, session: 'auto', v: 4,
   };
 }
 let S;
 try { S = JSON.parse(localStorage.getItem('vector-rack')) || initial(); } catch { S = initial(); }
 if (!S.chain || !S.aec) S = initial();
 if (!(S.v >= 2)) { S.chain.forEach((c) => { c.params.mix = 1; }); S.session = S.session || 'auto'; S.v = 2; }   // 0.1.2: every Mix at 100%
-if (S.v === 2) { S.session = 'record'; S.v = 3; }   // 0.2.1: play-and-record set before the mic opens
+if (S.v === 2 || S.v === 3) { S.session = 'auto'; S.v = 4; }   // 0.2.2: back to Safari's own session; 0.2.1's setting stopped the audio on iPhone
 const save = () => { try { localStorage.setItem('vector-rack', JSON.stringify(S)); } catch {} };
 
 const $ = (id) => document.getElementById(id);
@@ -91,9 +91,20 @@ async function start() {
       await A.el.play();
     } else node.connect(ctx.destination);
     await ctx.resume();
-    // A context made before the mic opened keeps the low output level on iOS until it is suspended and resumed
-    // while the mic is open (WebKit bug 218012, comment 5).
-    if (IOS) { await ctx.suspend(); await ctx.resume(); }
+    // iOS can stop the context or mute the mic when it changes the audio session: try to resume, and say what happened
+    ctx.onstatechange = () => {
+      if (!A.running || A.ctx !== ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+      const was = ctx.state;
+      status(`iOS ${was === 'interrupted' ? 'interrupted' : 'paused'} the audio. Resuming…`);
+      ctx.resume().then(() => { if (ctx.state === 'running') status(''); else status(`Audio ${ctx.state}. Tap stop, then play.`); },
+        () => status(`Audio ${was}. Tap stop, then play.`));
+    };
+    const tr = A.stream.getAudioTracks()[0];
+    if (tr) {
+      tr.onmute = () => { if (A.running) status('iOS muted the microphone. Tap stop, then play.'); };
+      tr.onunmute = () => { if (A.running) status(''); };
+      tr.onended = () => { if (A.running) status('The microphone stopped. Tap stop, then play.'); };
+    }
     A.running = true;
     sendChain(); sendAec();
     post({ type: 'monitor', speaker: S.monitor === 'speaker' }); post({ type: 'dry', on: S.dry });
