@@ -522,6 +522,7 @@ class RackProcessor extends Base {
     this.sr = typeof sampleRate === 'number' ? sampleRate : SR0;
     this.slots = [];
     this.aec = new AEC(this.sr);
+    this.inGain = Math.pow(10, 18 / 20);
     this.engine = 'rack'; this.aecOn = true; this.speaker = false; this.dry = false;
     this.a = [0, 1, 2, 3].map(() => new Float64Array(N));
     this.e = new Float64Array(N); this.D = new Float64Array(N);
@@ -549,6 +550,7 @@ class RackProcessor extends Base {
     else if (d.type === 'cut') { this.cut = d.on; if (!d.on) this.hot = 0; }
     else if (d.type === 'learn') { this.aec.reset(); this.aec.learn = Math.round(1.5 * this.sr); }
     else if (d.type === 'measure') this.startMeasure();
+    else if (d.type === 'gain') this.inGain = Math.pow(10, d.in / 20);
     else if (d.type === 'tone') this.tone = Math.round(2 * this.sr);
   }
   startMeasure() {                                             // three chirps, 0.4 s apart; the mic is recorded for 1.4 s
@@ -562,7 +564,8 @@ class RackProcessor extends Base {
     const inp = inputs[0] && inputs[0][0], out = outputs[0], oL = out[0], oR = out[1] || out[0];
     const n = oL.length;
     const m = this.a[0];
-    for (let i = 0; i < n; i++) m[i] = inp ? inp[i] : 0;
+    const ig = this.inGain;                                    // +18 dB: the mic arrives without Safari's automatic gain
+    for (let i = 0; i < n; i++) m[i] = inp ? inp[i] * ig : 0;
     let pin = 0; for (let i = 0; i < n; i++) pin = Math.max(pin, Math.abs(m[i]));
     // echo canceller, on the speaker only
     const cancel = this.speaker && this.engine === 'rack' && this.aecOn;
