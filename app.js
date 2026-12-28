@@ -1,0 +1,391 @@
+// Vector Rack: the page. Copyright (C) 2026 David M. Berry. SPDX-License-Identifier: GPL-3.0-or-later
+import { PRESETS } from './presets.js';
+
+export const VERSION = '0.1.0';
+const MAX_FX = 8;
+
+// [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
+export const TYPES = {
+  reverb: { label: 'Reverb', params: [['size', 'Decay', 0.3, 20, 4, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mix', 'Mix', 0, 1, 0.3, 'lin', '']] },
+  plate: { label: 'Plate', params: [['decay', 'Decay', 0.2, 20, 2.5, 'log', 's'], ['size', 'Size', 0.5, 2, 1, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 10, 'lin', 'ms'], ['damp', 'Damp', 0, 1, 0.3, 'lin', ''], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
+  hall: { label: 'Hall', params: [['size', 'Decay', 0.3, 20, 3, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
+  delay: { label: 'Delay', params: [['time', 'Time', 20, 1500, 375, 'log', 'ms'], ['feedback', 'Feedback', 0, 0.95, 0.4, 'lin', ''], ['damp', 'Damp', 0, 1, 0.4, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['pingpong', 'Ping-pong', 0, 1, 1, 'toggle', '']] },
+};
+const AEC_PARAMS = [['strength', 'Strength', 0, 1, 0.5, 'lin', ''], ['tail', 'Tail', 20, 200, 80, 'lin', 'ms'], ['path', 'Path delay', 0, 150, 0, 'lin', 'ms'], ['suppress', 'Suppress', 0, 1, 0.6, 'lin', '']];
+const COLOURS = ['#d6453d', '#3a78d8', '#e3b23c'];
+
+const defaults = (type) => Object.fromEntries(TYPES[type].params.map((p) => [p[0], p[4]]));
+let uid = 1;
+const fresh = (type, params) => ({ id: `f${Date.now().toString(36)}${uid++}`, type, on: true, params: { ...defaults(type), ...(params || {}) } });
+
+function initial() {
+  return {
+    chain: [fresh('plate', { mix: 0.6 }), fresh('delay', { mix: 0.25 })],
+    aec: { engine: 'rack', on: true, strength: 0.5, tail: 80, path: 0, suppress: 0.6, auto: true },
+    monitor: 'phones', dry: false, measured: null,
+  };
+}
+let S;
+try { S = JSON.parse(localStorage.getItem('vector-rack')) || initial(); } catch { S = initial(); }
+if (!S.chain || !S.aec) S = initial();
+const save = () => { try { localStorage.setItem('vector-rack', JSON.stringify(S)); } catch {} };
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+
+// ---------- audio ----------
+const A = { ctx: null, node: null, stream: null, src: null, running: false, bypass: false, cut: false };
+const post = (m) => A.node && A.node.port.postMessage(m);
+const sendChain = () => post({ type: 'chain', chain: S.chain.map((c) => ({ id: c.id, type: c.type, on: c.on, params: c.params })) });
+const sendAec = () => post({ type: 'aec', ...S.aec });
+
+async function getMic() {
+  const safari = S.monitor === 'speaker' && S.aec.engine === 'safari' && S.aec.on;
+  const c = { echoCancellation: safari, noiseSuppression: false, autoGainControl: false, channelCount: 1, latency: 0 };
+  return navigator.mediaDevices.getUserMedia({ audio: c, video: false });
+}
+async function start() {
+  try {
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch {} }
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 0, sampleRate: 48000 });
+    await ctx.audioWorklet.addModule('rack-worklet.js?v=' + VERSION);
+    const node = new AudioWorkletNode(ctx, 'rack', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    node.port.onmessage = (ev) => onMsg(ev.data);
+    A.ctx = ctx; A.node = node;
+    A.stream = await getMic();
+    A.src = ctx.createMediaStreamSource(A.stream);
+    A.src.connect(node); node.connect(ctx.destination);
+    await ctx.resume();
+    A.running = true;
+    sendChain(); sendAec();
+    post({ type: 'monitor', speaker: S.monitor === 'speaker' }); post({ type: 'dry', on: S.dry });
+    post({ type: 'bypass', on: A.bypass }); post({ type: 'cut', on: A.cut });
+    status('');
+  } catch (e) {
+    status(e && e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in Settings, Safari, Microphone.' : 'Could not start audio: ' + (e && e.message || e));
+    stop();
+  }
+  paintTop();
+}
+async function stop() {
+  A.running = false;
+  if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
+  if (A.ctx) try { await A.ctx.close(); } catch {}
+  A.ctx = A.node = A.stream = A.src = null;
+  paintTop();
+}
+async function remic() {                                       // a change between Safari's canceller and none needs a new mic stream
+  if (!A.running) return;
+  const s = await getMic();
+  if (A.src) A.src.disconnect();
+  if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
+  A.stream = s; A.src = A.ctx.createMediaStreamSource(s); A.src.connect(A.node);
+}
+
+// ---------- meters, latency ----------
+const M = { in: { v: -90, pk: -90, t: 0 }, l: { v: -90, pk: -90, t: 0 }, r: { v: -90, pk: -90, t: 0 }, cut: null, live: null, hist: [] };
+const SEG = 60;
+const db = (x) => (x > 1e-6 ? 20 * Math.log10(x) : -120);
+function onMsg(d) {
+  if (d.type === 'meters') {
+    const now = performance.now();
+    for (const k of ['in', 'l', 'r']) {
+      const m = M[k], v = db(d[k]);
+      m.v = Math.max(v, m.v); if (v >= m.pk) { m.pk = v; m.t = now; }
+    }
+    M.cut = d.cut; M.live = d.live; M.learning = d.learning; M.measuring = d.measuring;
+    if (d.live) { M.hist.push(d.live); if (M.hist.length > 60) M.hist.shift(); }
+  } else if (d.type === 'measure') finishMeasure(d);
+  else if (d.type === 'autocut') { A.cut = true; status('Feedback: the output was cut. Tap CUT to bring it back.'); paintTop(); }
+}
+function bar(dbv, peak) {
+  let h = '';
+  for (let i = 0; i < SEG; i++) { const lo = -60 + i, z = lo >= -3 ? 'r' : lo >= -12 ? 'a' : ''; h += `<i class="${z}${dbv > lo ? ' on' : ''}"></i>`; }
+  return h + (peak > -60 ? `<b style="left:calc(${Math.min(100, (peak + 60) / 60 * 100)}% - 1px)"></b>` : '');
+}
+function buildMeters() {
+  const ticks = [-60, -48, -36, -24, -18, -12, -6, -3, 0].map((d) => `<span style="left:${(d + 60) / 60 * 100}%">${d}</span>`).join('');
+  $('pm').innerHTML = '<span class="ch">IN</span><div class="bar" id="m-in"></div><span class="ch">OUT L</span><div class="bar" id="m-l"></div><span class="ch">OUT R</span><div class="bar" id="m-r"></div><span></span><div class="scale">' + ticks + '</div>';
+}
+let lastT = performance.now();
+function frame(t) {
+  const dt = (t - lastT) / 1000; lastT = t;
+  for (const k of ['in', 'l', 'r']) {
+    const m = M[k];
+    if (!A.running) { m.v = -90; m.pk = -90; }
+    $('m-' + k).innerHTML = bar(m.v, m.pk);
+    m.v -= 26 * dt;                                            // fall 26 dB a second
+    if (t - m.t > 1500) m.pk -= 20 * dt;                       // the peak holds 1.5 s
+  }
+  const cutEl = $('aec-cut');
+  if (cutEl) {
+    const on = A.running && M.cut !== null;
+    const v = on ? Math.max(0, Math.min(48, M.cut)) : 0;
+    cutEl.innerHTML = Array.from({ length: 48 }, (_, i) => `<i class="${i < v ? 'on' : ''}"></i>`).join('');
+    $('aec-cutv').textContent = on ? `−${M.cut.toFixed(0)} dB` : '—';
+    $('aec-note').textContent = !A.running ? '' : S.monitor !== 'speaker' ? 'Off on headphones: no echo path' : M.learning ? 'Learning the echo path… keep quiet' : '';
+  }
+  // round trip: live from the canceller on the speaker, otherwise the last measurement
+  const live = A.running && S.monitor === 'speaker' && M.live;
+  const v = live ? M.live : S.measured;
+  $('rt').textContent = v ? v.toFixed(1) : '—';
+  $('rtsrc').textContent = M.measuring ? 'measuring…' : live ? 'live · echo path' : S.measured ? 'measured' : 'not measured';
+  if (A.ctx) {
+    const base = A.ctx.baseLatency, out = A.ctx.outputLatency, tr = A.stream && A.stream.getAudioTracks()[0], inl = tr && tr.getSettings && tr.getSettings().latency;
+    $('lout').textContent = isFinite(out) && out > 0 ? ((out + (base || 0)) * 1000).toFixed(1) : isFinite(base) ? (base * 1000).toFixed(1) : '—';
+    $('lin').textContent = isFinite(inl) && inl > 0 ? (inl * 1000).toFixed(1) : '—';
+  }
+  const h = M.hist;
+  if (h.length > 1) {
+    const lo = Math.min(...h) - 2, hi = Math.max(...h) + 2;
+    $('sparkl').setAttribute('points', h.map((x, i) => `${(i / 59) * 120},${26 - ((x - lo) / (hi - lo)) * 26}`).join(' '));
+  }
+  requestAnimationFrame(frame);
+}
+
+function measure() {
+  if (!A.running) { status('Start the rack first, then Measure.'); return; }
+  status(S.monitor === 'speaker' ? 'Measuring: three clicks from the speaker…' : 'Measuring: hold an earbud to the mic…');
+  post({ type: 'measure' });
+}
+function finishMeasure(d) {
+  const { mic, burst, starts, sr } = d, maxLag = Math.round(0.35 * sr), lags = [];
+  let ok = 0;
+  for (const s of starts) {
+    let best = 0, at = -1, sum = 0, cnt = 0;
+    for (let lag = 0; lag < maxLag; lag++) {
+      let c = 0;
+      const o = s + lag;
+      if (o + burst.length > mic.length) break;
+      for (let j = 0; j < burst.length; j++) c += mic[o + j] * burst[j];
+      c = Math.abs(c); sum += c; cnt++;
+      if (c > best) { best = c; at = lag; }
+    }
+    if (at >= 0 && best > 8 * (sum / Math.max(1, cnt))) { lags.push(at); ok++; }
+  }
+  if (!ok) { status('No click came back. Use the speaker, or hold an earbud to the mic, and Measure again.'); return; }
+  lags.sort((a, b) => a - b);
+  const L = lags[Math.floor(lags.length / 2)], ms = L / sr * 1000;
+  S.measured = ms;
+  if (S.aec.auto) { S.aec.path = Math.max(0, (L - 128 - 64) / sr * 1000); sendAec(); renderAec(); }
+  save();
+  status(`Round trip ${ms.toFixed(1)} ms (${ok} of 3 clicks).`);
+  setTimeout(() => status(''), 5000);
+}
+
+// ---------- controls ----------
+function status(t) { $('status').textContent = t || ''; }
+function fmt(v, p) {
+  const u = p[6];
+  if (u === 's') return (v < 10 ? v.toFixed(1) : v.toFixed(0)) + ' s';
+  if (u === 'ms') return (v < 10 ? v.toFixed(1) : v.toFixed(0)) + ' ms';
+  return v.toFixed(2);
+}
+const toFrac = (v, p) => p[5] === 'log' ? Math.log(v / p[2]) / Math.log(p[3] / p[2]) : (v - p[2]) / (p[3] - p[2]);
+const fromFrac = (f, p) => { f = Math.max(0, Math.min(1, f)); return p[5] === 'log' ? p[2] * Math.pow(p[3] / p[2], f) : p[2] + f * (p[3] - p[2]); };
+function knobSvg(f, accent) {
+  const a0 = -135, a = a0 + 270 * Math.max(0, Math.min(1, f)), r = 16, c = 22;
+  const pt = (ang, rr) => [c + rr * Math.sin(ang * Math.PI / 180), c - rr * Math.cos(ang * Math.PI / 180)];
+  const arc = (from, to) => { const [x1, y1] = pt(from, r), [x2, y2] = pt(to, r); return `M${x1} ${y1} A${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${x2} ${y2}`; };
+  const [lx, ly] = pt(a, 10.5), [lx0, ly0] = pt(a, 3);
+  return `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="12.5" fill="#2a2e37" stroke="#3a3f4a"/><path d="${arc(a0, 135)}" fill="none" stroke="#2f333d" stroke-width="3" stroke-linecap="round"/>${f > 0.004 ? `<path d="${arc(a0, a)}" fill="none" stroke="${accent || '#d9aa3f'}" stroke-width="3" stroke-linecap="round"/>` : ''}<line x1="${lx0}" y1="${ly0}" x2="${lx}" y2="${ly}" stroke="#e9eaee" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+}
+// a knob: drag up or down (180 px is the whole travel), double-tap for the default
+function knob(p, get, set, accent, label) {
+  const k = el('div', 'knob');
+  k.dataset.key = p[0];
+  const paint = () => { const v = get(); k.innerHTML = knobSvg(toFrac(v, p), accent) + `<div class="kv">${label ? label(v) : fmt(v, p)}</div><div class="kl">${p[1]}</div>`; };
+  paint();
+  let y0 = 0, f0 = 0, id = null, lastUp = 0;
+  k.addEventListener('pointerdown', (e) => { id = e.pointerId; k.setPointerCapture(id); y0 = e.clientY; f0 = toFrac(get(), p); k.classList.add('active'); e.preventDefault(); });
+  k.addEventListener('pointermove', (e) => { if (e.pointerId !== id) return; const f = f0 + (y0 - e.clientY) / 180; set(fromFrac(f, p)); paint(); });
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null; k.classList.remove('active');
+    const now = performance.now();
+    if (Math.abs(e.clientY - y0) < 4) { if (now - lastUp < 320) { set(p[4]); paint(); lastUp = 0; return; } lastUp = now; }
+  };
+  k.addEventListener('pointerup', end); k.addEventListener('pointercancel', end);
+  k.paint = paint;
+  return k;
+}
+function tap(node, fn) {                                       // a click that works the same for a finger and a mouse
+  node.addEventListener('click', (e) => { e.stopPropagation(); fn(e); });
+  return node;
+}
+
+// ---------- menus ----------
+let openMenu = null;
+function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
+function menu(anchor, items) {
+  closeMenu();
+  const m = el('div', 'menu');
+  for (const it of items) {
+    if (it.head) { m.appendChild(el('h6', '', it.head)); continue; }
+    const b = el('button', it.hi ? 'hi' : '', `<b>${it.label}</b>${it.tip ? `<small>${it.tip}</small>` : ''}`);
+    tap(b, () => { closeMenu(); it.fn(); });
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  let x = r.left + r.width / 2 - w / 2, y = r.bottom + 4 + window.scrollY;
+  x = Math.max(10, Math.min(window.innerWidth - w - 10, x));
+  if (r.bottom + h + 8 > window.innerHeight && r.top - h - 4 > 0) y = r.top - h - 4 + window.scrollY;
+  m.style.left = x + 'px'; m.style.top = y + 'px';
+  openMenu = m;
+}
+function addAt(i, anchor) {
+  if (S.chain.length >= MAX_FX) { status(`The rack holds ${MAX_FX} effects at most.`); return; }
+  menu(anchor, Object.entries(TYPES).map(([t, v]) => ({ label: v.label, tip: { reverb: 'An eight-line feedback delay network', plate: "Dattorro's plate, 1997, with 2020s, 1980s and 1970s colours", hall: 'A larger network whose delays wander', delay: 'Feedback delay, damped, optionally ping-pong' }[t], fn: () => { S.chain.splice(i, 0, fresh(t)); changed(true); } })));
+}
+
+// ---------- the rack ----------
+function link(i, ci, fixed) {
+  const l = el('div', 'link' + (fixed ? ' short' : ''));
+  l.style.setProperty('--c', COLOURS[ci % 3]);
+  l.dataset.at = i;
+  l.appendChild(el('span', 'wire'));
+  if (!fixed) { const p = el('button', 'plus', '<i>+</i>'); p.setAttribute('aria-label', 'Add an effect here'); tap(p, () => addAt(i, p)); l.appendChild(p); }
+  return l;
+}
+function card(c, i) {
+  const T = TYPES[c.type], f = el('div', 'fx' + (c.on ? '' : ' off'));
+  f.dataset.id = c.id;
+  const sh = el('div', 'sh');
+  const grip = el('span', 'grip', '⋮⋮'); grip.setAttribute('aria-label', 'Drag to reorder');
+  const led = el('button', 'led'); led.setAttribute('aria-label', c.on ? 'Bypass this effect' : 'Turn this effect on');
+  tap(led, () => { c.on = !c.on; changed(true); });
+  const pre = el('button', 'pre', '▾'); pre.setAttribute('aria-label', 'Presets');
+  tap(pre, () => menu(pre, [{ head: T.label.toUpperCase() + ' PRESETS' }, { label: 'Default', fn: () => { c.params = defaults(c.type); changed(true); } }, ...(PRESETS[c.type] || []).map((p) => ({ label: p.name, tip: p.tip, fn: () => { c.params = { ...defaults(c.type), ...p.params }; changed(true); } }))]));
+  const x = el('button', 'x', '✕'); x.setAttribute('aria-label', 'Remove');
+  tap(x, () => { S.chain = S.chain.filter((d) => d !== c); changed(true); });
+  sh.append(grip, led, el('span', 'nm', T.label.toUpperCase()), el('span', 'no', String(i + 1)), el('span', 'sp'), pre, x);
+  f.appendChild(sh);
+  const knobs = T.params.filter((p) => !p[5].startsWith('choice') && p[5] !== 'toggle');
+  const per = knobs.length > 4 ? 3 : knobs.length;
+  for (let r = 0; r < knobs.length; r += per) {
+    const row = el('div', 'krow');
+    for (const p of knobs.slice(r, r + per)) row.appendChild(knob(p, () => c.params[p[0]], (v) => { c.params[p[0]] = v; changed(false); }));
+    f.appendChild(row);
+  }
+  const foot = el('div', 'foot');
+  for (const p of T.params) {
+    if (p[5].startsWith('choice')) {
+      const seg = el('div', 'seg c'); seg.appendChild(el('span', '', p[1].toUpperCase()));
+      p[5].slice(7).split(',').forEach((name, j) => { const b = el('button', Math.round(c.params[p[0]]) === j ? 'on' : '', name); tap(b, () => { c.params[p[0]] = j; changed(true); }); seg.appendChild(b); });
+      foot.appendChild(seg);
+    } else if (p[5] === 'toggle') {
+      const b = el('button', 'tog' + (c.params[p[0]] >= 0.5 ? ' on' : ''), p[1].toUpperCase());
+      tap(b, () => { c.params[p[0]] = c.params[p[0]] >= 0.5 ? 0 : 1; changed(true); });
+      foot.appendChild(b);
+    }
+  }
+  if (foot.children.length) f.appendChild(foot);
+  dragger(grip, f, c);
+  return f;
+}
+function aecCard() {
+  const a = S.aec, f = el('div', 'fx aec' + (a.on ? '' : ' off'));
+  f.id = 'aec';
+  const sh = el('div', 'sh');
+  const led = el('button', 'led'); led.setAttribute('aria-label', 'Echo canceller on or off');
+  tap(led, () => { a.on = !a.on; sendAec(); remic(); save(); renderAec(); });
+  sh.append(led, el('span', 'nm', 'ECHO CANCEL'), el('span', 'no c', 'fixed · first'));
+  f.appendChild(sh);
+  const cr = el('div', 'cutrow', '<span class="ch" style="font:600 9px var(--mono);color:#7d8290">CUT</span><div class="bar cyan" id="aec-cut"></div><em id="aec-cutv">—</em>');
+  f.appendChild(cr);
+  const row = el('div', 'krow');
+  for (const p of AEC_PARAMS) {
+    row.appendChild(knob(p, () => a[p[0]], (v) => { a[p[0]] = v; if (p[0] === 'path') a.auto = false; sendAec(); save(); }, '#4ac6e8',
+      p[0] === 'path' ? (v) => (a.auto ? (S.measured ? 'auto' : 'auto · 0') : fmt(v, p)) : null));
+  }
+  f.appendChild(row);
+  const foot = el('div', 'foot');
+  const seg = el('div', 'seg c'); seg.appendChild(el('span', '', 'ENGINE'));
+  for (const [v, name] of [['rack', 'Rack'], ['safari', 'Safari']]) { const b = el('button', a.engine === v ? 'on' : '', name); tap(b, () => { a.engine = v; sendAec(); remic(); save(); renderAec(); }); seg.appendChild(b); }
+  const learn = el('button', 'tog', 'LEARN'); tap(learn, () => post({ type: 'learn' }));
+  const auto = el('button', 'tog' + (a.auto ? ' on' : ''), 'AUTO PATH'); tap(auto, () => { a.auto = !a.auto; if (a.auto && S.measured) a.path = Math.max(0, S.measured - 4); sendAec(); save(); renderAec(); });
+  foot.append(seg, learn, auto);
+  f.appendChild(foot);
+  f.appendChild(el('div', 'note2', '')).id = 'aec-note';
+  return f;
+}
+function renderAec() { const old = $('aec'); if (old) old.replaceWith(aecCard()); }
+function render() {
+  const r = $('rack'); r.innerHTML = '';
+  const top = el('div', 'row'); top.style.cssText = 'justify-content:flex-end;margin-bottom:6px';
+  const dry = el('div', 'seg'); dry.appendChild(el('span', '', 'DRY'));
+  for (const [v, name] of [[false, 'Off'], [true, 'On']]) { const b = el('button', S.dry === v ? 'on' : '', name); tap(b, () => { S.dry = v; post({ type: 'dry', on: v }); save(); render(); }); dry.appendChild(b); }
+  top.appendChild(dry); r.appendChild(top);
+  r.appendChild(el('div', 'port', 'IN · MIC'));
+  let ci = 0;
+  r.appendChild(link(-1, ci++, true));
+  r.appendChild(aecCard());
+  S.chain.forEach((c, i) => { r.appendChild(link(i, ci++)); r.appendChild(card(c, i)); });
+  r.appendChild(link(S.chain.length, ci++));
+  r.appendChild(el('div', 'port', S.monitor === 'speaker' ? 'OUT · SPEAKER (MONO)' : 'OUT · HEADPHONES'));
+  r.appendChild(el('div', 'note', 'Drag ⋮⋮ to reorder · the blue light bypasses an effect · ▾ presets · + on a cable adds an effect there · double-tap a knob for its default'));
+}
+function changed(structure) { sendChain(); save(); if (structure) render(); }
+
+// drag a card by its grip; the cable it would land on lights up
+function dragger(grip, f, c) {
+  let id = null, y0 = 0, target = null;
+  grip.addEventListener('pointerdown', (e) => { id = e.pointerId; grip.setPointerCapture(id); y0 = e.clientY; f.classList.add('drag'); e.preventDefault(); });
+  grip.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== id) return;
+    f.style.transform = `translateY(${e.clientY - y0}px)`;
+    const links = [...document.querySelectorAll('.link[data-at]')].filter((l) => +l.dataset.at >= 0);
+    let best = null, bd = 1e9;
+    for (const l of links) { const r = l.getBoundingClientRect(), d = Math.abs(r.top + r.height / 2 - e.clientY); if (d < bd) { bd = d; best = l; } }
+    links.forEach((l) => l.classList.toggle('drop', l === best));
+    target = best ? +best.dataset.at : null;
+    const r = f.getBoundingClientRect();
+    if (e.clientY < 80) window.scrollBy(0, -12); else if (e.clientY > window.innerHeight - 40) window.scrollBy(0, 12);
+    void r;
+  });
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null; f.classList.remove('drag'); f.style.transform = '';
+    const from = S.chain.indexOf(c);
+    if (target !== null && Math.abs(e.clientY - y0) > 8) {
+      let to = target > from ? target - 1 : target;
+      if (to !== from) { S.chain.splice(from, 1); S.chain.splice(to, 0, c); changed(true); return; }
+    }
+    document.querySelectorAll('.link.drop').forEach((l) => l.classList.remove('drop'));
+  };
+  grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+}
+
+// ---------- top bar ----------
+function paintTop() {
+  $('play').textContent = A.running ? '■' : '▶';
+  $('play').classList.toggle('on', A.running);
+  $('play').setAttribute('aria-label', A.running ? 'Stop' : 'Start');
+  $('bypass').classList.toggle('on', A.bypass);
+  $('cut').classList.toggle('on', A.cut);
+  document.body.classList.toggle('running', A.running && !A.cut);
+  for (const b of $('monitor').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === S.monitor);
+}
+tap($('play'), () => (A.running ? stop() : start()));
+tap($('bypass'), () => { A.bypass = !A.bypass; post({ type: 'bypass', on: A.bypass }); paintTop(); });
+tap($('cut'), () => { A.cut = !A.cut; post({ type: 'cut', on: A.cut }); if (!A.cut) status(''); paintTop(); });
+for (const b of $('monitor').querySelectorAll('button')) tap(b, () => { S.monitor = b.dataset.v; post({ type: 'monitor', speaker: S.monitor === 'speaker' }); remic(); save(); paintTop(); render(); });
+tap($('measure'), measure);
+tap($('about'), () => {
+  const p = $('aboutp');
+  p.innerHTML = `<div style="max-width:320px;padding:20px;text-align:center;line-height:1.5">
+    <div style="font-weight:750;letter-spacing:.14em;font-size:15px">VECTOR RACK</div>
+    <div style="font:500 11px var(--mono);color:#8d8c84;margin-bottom:12px">version ${VERSION}</div>
+    <div>by <b>David M. Berry</b></div>
+    <div style="color:#a7acb8;font-size:12px;margin-top:10px">A live effects rack for the microphone, played back through the speaker or headphones, with an echo canceller that subtracts what the rack is playing from what the mic hears. The reverb, plate, hall and delay come from <a style="color:#d9aa3f" href="https://github.com/vector-lab-tools/abliterator">Abliterator</a>.</div>
+    <div style="color:#8d8c84;font-size:11px;margin-top:10px">GPL-3.0-or-later · <a style="color:#d9aa3f" href="https://github.com/dmberry/vector-rack">source</a></div>
+    <button class="btn" style="margin-top:16px" id="aboutx">CLOSE</button></div>`;
+  p.classList.add('open');
+  tap($('aboutx'), () => p.classList.remove('open'));
+});
+$('tune').hidden = true;                                       // the tuner is not built yet
+
+buildMeters(); render(); paintTop(); requestAnimationFrame(frame);
+window.__vr = { S, A, render, TYPES };

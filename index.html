@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#14161b">
+<title>Vector Rack</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="top">
+  <div class="row">
+    <button class="play" id="play" aria-label="Start">▶</button>
+    <div class="title">VECTOR RACK</div>
+    <span style="flex:1"></span>
+    <button class="btn" id="bypass">BYPASS</button>
+    <button class="btn cut" id="cut">CUT</button>
+  </div>
+  <div class="row">
+    <div class="seg" id="monitor"><span>MONITOR</span><button data-v="phones">Phones</button><button data-v="speaker">Speaker</button></div>
+    <span style="flex:1"></span>
+    <button class="btn" id="tune">TUNE</button>
+    <button class="btn" id="about">ⓘ</button>
+  </div>
+  <div class="latbar">
+    <div class="big"><span class="lk">ROUND TRIP</span><b id="rt">—</b><span class="u">ms</span><span class="src" id="rtsrc">not measured</span></div>
+    <svg id="spark" viewBox="0 0 120 26" preserveAspectRatio="none"><line x1="0" y1="13" x2="120" y2="13" stroke="#3a3f4a" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="2 2"/><polyline id="sparkl" fill="none" stroke="#b8bcc6" stroke-width="1" vector-effect="non-scaling-stroke" stroke-linejoin="round" points=""/></svg>
+    <div class="parts"><span>in <b id="lin">—</b></span><span>out <b id="lout">—</b></span><span>rack <b>0.0</b></span><button id="measure">Measure</button></div>
+  </div>
+  <div class="pm" id="pm"></div>
+  <div class="status" id="status"></div>
+</div>
+<div class="rack" id="rack"></div>
+<div class="tuner" id="tuner"></div>
+<div class="tuner" id="aboutp"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
