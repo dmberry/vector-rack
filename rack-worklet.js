@@ -29,6 +29,10 @@ class Ring {
     const c1 = 0.5 * (x1 - xm1), c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2, c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
     return x0 + f * (c1 + f * (c2 + f * c3));
   }
+  frac(d) {                                            // fractional d, linear (Low CPU)
+    const pos = this.w - d, i0 = Math.floor(pos), f = pos - i0, a = this.b[i0 & this.m];
+    return a + (this.b[(i0 + 1) & this.m] - a) * f;
+  }
   write(v) { this.b[this.w] = v; this.w = (this.w + 1) & this.m; }
   clear() { this.b.fill(0); }
 }
@@ -75,6 +79,7 @@ class Band {
 // colour: [tank rate divisor, high-frequency T60 as a fraction of Decay (0: no shelf), shelf crossover Hz, wander share, flutter share]
 const COLOURS = [[1, 0, 0, 0, 0], [1, 0.55, 4500, 0.4, 0.04], [2, 0.7, 3500, 0.5, 0.07]];
 const FLUTTER_HZ = 31;
+const LOWCPU = { on: false };                                  // linear reads of the modulated delays, and the canceller's tail held to 40 ms
 
 // params that glide (lin), glide in ratios (log), or fade the wet out and back when they change (jump)
 const MOTION = {
@@ -198,7 +203,7 @@ class Hall extends Reverb {
     for (let j = 0; j < 8; j++) {
       let sw = this.sw[j].at(t) * depth[j];
       if (c[4]) sw += c[4] * this.fw[j].at(t) * depth[j];
-      o[j] = lines[j].cubic(base[j] + mod * sw);
+      o[j] = LOWCPU.on ? lines[j].frac(base[j] + mod * sw) : lines[j].cubic(base[j] + mod * sw);
       sum += o[j];
     }
     const h = 0.25 * sum;
@@ -298,7 +303,7 @@ class Plate extends FX {
       let lfo = h === 0 ? Math.sin(ph) : Math.cos(ph);
       if (c[3] || c[4]) lfo = (1 - c[3]) * lfo + c[3] * this.segs[h].at(t) + c[4] * this.segs[2 + h].at(t);
       let u = flush(v + cross[h]);
-      let sd = this.ap1[h].cubic(L.ap1[h] + exc * lfo);
+      let sd = LOWCPU.on ? this.ap1[h].frac(L.ap1[h] + exc * lfo) : this.ap1[h].cubic(L.ap1[h] + exc * lfo);
       let s = flush(u + g1 * sd);                              // decay diffusion 1, with the paper's sign
       this.ap1[h].write(s);
       u = sd - g1 * s;
@@ -528,7 +533,7 @@ class RackProcessor extends Base {
       this.slots = d.chain.map((c) => { const s = by.get(c.id) || new Slot(c.id, c.type, this.sr); s.set(c.params, c.on); return s; });
     } else if (d.type === 'aec') {
       this.engine = d.engine; this.aecOn = d.on;
-      this.aec.strength = d.strength; this.aec.suppress = d.suppress; this.aec.setTail(d.tail);
+      this.aec.strength = d.strength; this.aec.suppress = d.suppress; this.tail = d.tail; this.aec.setTail(LOWCPU.on ? Math.min(40, d.tail) : d.tail);
       const D = Math.max(0, Math.round(d.path / 1000 * this.sr));
       if (D !== this.aec.D) { this.aec.D = D; this.aec.reset(); this.aec.learn = Math.round(1.5 * this.sr); }
     } else if (d.type === 'monitor') {
@@ -536,6 +541,7 @@ class RackProcessor extends Base {
       if (this.speaker && !was) this.aec.learn = Math.round(1.5 * this.sr);
     } else if (d.type === 'dry') this.dry = d.on;
     else if (d.type === 'bypass') this.bypass = d.on;
+    else if (d.type === 'lowcpu') { LOWCPU.on = d.on; if (this.tail) this.aec.setTail(d.on ? Math.min(40, this.tail) : this.tail); }
     else if (d.type === 'cut') { this.cut = d.on; if (!d.on) this.hot = 0; }
     else if (d.type === 'learn') { this.aec.reset(); this.aec.learn = Math.round(1.5 * this.sr); }
     else if (d.type === 'measure') this.startMeasure();

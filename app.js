@@ -1,7 +1,7 @@
 // Vector Rack: the page. Copyright (C) 2026 David M. Berry. SPDX-License-Identifier: GPL-3.0-or-later
 import { PRESETS } from './presets.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
@@ -59,7 +59,7 @@ async function start() {
     A.running = true;
     sendChain(); sendAec();
     post({ type: 'monitor', speaker: S.monitor === 'speaker' }); post({ type: 'dry', on: S.dry });
-    post({ type: 'bypass', on: A.bypass }); post({ type: 'cut', on: A.cut });
+    post({ type: 'bypass', on: A.bypass }); post({ type: 'cut', on: A.cut }); post({ type: 'lowcpu', on: !!S.lowcpu });
     status('');
   } catch (e) {
     status(e && e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in Settings, Safari, Microphone.' : 'Could not start audio: ' + (e && e.message || e));
@@ -365,6 +365,7 @@ function paintTop() {
   $('play').setAttribute('aria-label', A.running ? 'Stop' : 'Start');
   $('bypass').classList.toggle('on', A.bypass);
   $('cut').classList.toggle('on', A.cut);
+  $('lowcpu').classList.toggle('on', !!S.lowcpu);
   document.body.classList.toggle('running', A.running && !A.cut);
   for (const b of $('monitor').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === S.monitor);
 }
@@ -373,6 +374,7 @@ tap($('bypass'), () => { A.bypass = !A.bypass; post({ type: 'bypass', on: A.bypa
 tap($('cut'), () => { A.cut = !A.cut; post({ type: 'cut', on: A.cut }); if (!A.cut) status(''); paintTop(); });
 for (const b of $('monitor').querySelectorAll('button')) tap(b, () => { S.monitor = b.dataset.v; post({ type: 'monitor', speaker: S.monitor === 'speaker' }); remic(); save(); paintTop(); render(); });
 tap($('measure'), measure);
+tap($('lowcpu'), () => { S.lowcpu = !S.lowcpu; post({ type: 'lowcpu', on: S.lowcpu }); save(); paintTop(); });
 tap($('about'), () => {
   const p = $('aboutp');
   p.innerHTML = `<div style="max-width:320px;padding:20px;text-align:center;line-height:1.5">
