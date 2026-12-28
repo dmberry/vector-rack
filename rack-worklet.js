@@ -603,6 +603,18 @@ class RackProcessor extends Base {
       for (let i = 0; i < n; i++) { const v = 0.25 * Math.sin(2 * Math.PI * 440 * (this.toneT = (this.toneT || 0) + 1) / this.sr); L[i] = v; R[i] = v; }
       this.tone -= n; this.cut = false; this.hot = 0;
     }
+    // a sample that is not a finite number (a diverged canceller) silences the block and clears the
+    // canceller, its reference, the effects and the limiter, which would otherwise hold it for good
+    {
+      let bad = false;
+      for (let i = 0; i < n; i++) if (!Number.isFinite(L[i]) || !Number.isFinite(R[i])) { bad = true; break; }
+      if (bad) {
+        L.fill(0, 0, n); R.fill(0, 0, n);
+        const a = this.aec; a.reset(); a.ref.clear(); a.xt.fill(0); a.g = 1; a.Pm = a.Po = 0;
+        for (const s of this.slots) s.fx.clear();
+        this.lim = 1; if (this.gw) { this.gw.pk = 0; this.gw.ss = 0; }
+      }
+    }
     // feedback guard: howl-round is loud and close to a sine, peak over RMS near 1.41, while voice,
     // instruments and reverb tails run above 2. Measured over 16 blocks (43 ms at 48 kHz), long enough
     // that low-frequency sound does not look like a sine. Loud and sine-like for 0.5 s cuts the output.

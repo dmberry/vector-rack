@@ -2,7 +2,7 @@
 import { PRESETS } from './presets.js';
 import { openTuner } from './tuner.js';
 
-export const VERSION = '0.1.8';
+export const VERSION = '0.2.0';
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
@@ -37,7 +37,20 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 
 // ---------- audio ----------
 const A = { ctx: null, node: null, stream: null, src: null, running: false, bypass: false, cut: false };
-const post = (m) => A.node && A.node.port.postMessage(m);
+// inside the iOS app the page drives the native C rack through window.webkit.messageHandlers.rack
+const NATIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.rack);
+const post = (m) => (NATIVE ? window.webkit.messageHandlers.rack.postMessage(m) : A.node && A.node.port.postMessage(m));
+let nativeWait = null;
+window.__native = (d) => {
+  if (d.type === 'started' || d.type === 'error') { if (d.figures) A.figs = d.figures; if (nativeWait) { nativeWait(d); nativeWait = null; } }
+  else if (d.type === 'measured') applyMeasured(d.ms, d.ok);
+  else { if (d.figures) A.figs = d.figures; onMsg(d); }
+};
+function sendAll() {
+  sendChain(); sendAec();
+  post({ type: 'monitor', speaker: S.monitor === 'speaker' }); post({ type: 'dry', on: S.dry });
+  post({ type: 'bypass', on: A.bypass }); post({ type: 'cut', on: A.cut }); post({ type: 'lowcpu', on: !!S.lowcpu });
+}
 const sendChain = () => post({ type: 'chain', chain: S.chain.map((c) => ({ id: c.id, type: c.type, on: c.on, params: c.params })) });
 const sendAec = () => post({ type: 'aec', ...S.aec });
 
@@ -47,6 +60,11 @@ async function getMic() {
   return navigator.mediaDevices.getUserMedia({ audio: c, video: false });
 }
 async function start() {
+  if (NATIVE) {
+    const d = await new Promise((res) => { nativeWait = res; post({ type: 'start', speaker: S.monitor === 'speaker' }); });
+    if (d.type === 'error') { status(d.message); paintTop(); return; }
+    A.running = true; sendAll(); status(''); paintTop(); return;
+  }
   try {
     const as = navigator.audioSession;
     if (as) { try { as.type = 'auto'; } catch {} }
@@ -86,6 +104,7 @@ async function start() {
 }
 async function stop() {
   if (A.closeTuner) A.closeTuner();
+  if (NATIVE) { post({ type: 'stop' }); A.running = false; paintTop(); return; }
   A.running = false;
   if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
   if (A.el) { try { A.el.pause(); } catch {} A.el.srcObject = null; A.el = null; }
@@ -94,7 +113,7 @@ async function stop() {
   paintTop();
 }
 async function remic() {                                       // a change between Safari's canceller and none needs a new mic stream
-  if (!A.running) return;
+  if (!A.running || NATIVE) return;
   if (A.closeTuner) A.closeTuner();
   const s = await getMic();
   if (A.src) A.src.disconnect();
@@ -150,7 +169,10 @@ function frame(t) {
   const v = live ? M.live : S.measured;
   $('rt').textContent = v ? v.toFixed(1) : '—';
   $('rtsrc').textContent = M.measuring ? 'measuring…' : live ? 'live · echo path' : S.measured ? 'measured' : 'not measured';
-  if (A.ctx) {
+  if (NATIVE && A.figs) {
+    $('lin').textContent = (A.figs.input + A.figs.buffer).toFixed(1);
+    $('lout').textContent = (A.figs.output + A.figs.buffer).toFixed(1);
+  } else if (A.ctx) {
     const base = A.ctx.baseLatency, out = A.ctx.outputLatency, tr = A.stream && A.stream.getAudioTracks()[0], inl = tr && tr.getSettings && tr.getSettings().latency;
     $('lout').textContent = isFinite(out) && out > 0 ? ((out + (base || 0)) * 1000).toFixed(1) : isFinite(base) ? (base * 1000).toFixed(1) : '—';
     $('lin').textContent = isFinite(inl) && inl > 0 ? (inl * 1000).toFixed(1) : '—';
@@ -185,7 +207,11 @@ function finishMeasure(d) {
   }
   if (!ok) { status('No click came back. Use the speaker, or hold an earbud to the mic, and Measure again.'); return; }
   lags.sort((a, b) => a - b);
-  const L = lags[Math.floor(lags.length / 2)], ms = L / sr * 1000;
+  applyMeasured(lags[Math.floor(lags.length / 2)] / sr * 1000, ok);
+}
+function applyMeasured(ms, ok) {
+  if (!ok) { status('No click came back. Use the speaker, or hold an earbud to the mic, and Measure again.'); return; }
+  const sr = 48000, L = ms / 1000 * sr;
   S.measured = ms;
   if (S.aec.auto) { S.aec.path = Math.max(0, (L - 128 - 64) / sr * 1000); sendAec(); renderAec(); }
   save();
@@ -326,7 +352,7 @@ function aecCard() {
   f.appendChild(row);
   const foot = el('div', 'foot');
   const seg = el('div', 'seg c'); seg.appendChild(el('span', '', 'ENGINE'));
-  for (const [v, name] of [['rack', 'Rack'], ['safari', 'Safari']]) { const b = el('button', a.engine === v ? 'on' : '', name); tap(b, () => { a.engine = v; sendAec(); remic(); save(); renderAec(); }); seg.appendChild(b); }
+  for (const [v, name] of (NATIVE ? [['rack', 'Rack']] : [['rack', 'Rack'], ['safari', 'Safari']])) { const b = el('button', a.engine === v ? 'on' : '', name); tap(b, () => { a.engine = v; sendAec(); remic(); save(); renderAec(); }); seg.appendChild(b); }
   const learn = el('button', 'tog', 'LEARN'); tap(learn, () => post({ type: 'learn' }));
   const auto = el('button', 'tog' + (a.auto ? ' on' : ''), 'AUTO PATH'); tap(auto, () => { a.auto = !a.auto; if (a.auto && S.measured) a.path = Math.max(0, S.measured - 4); sendAec(); save(); renderAec(); });
   foot.append(seg, learn, auto);
@@ -406,10 +432,10 @@ tap($('about'), () => {
     <div>by <b>David M. Berry</b></div>
     <div style="color:#a7acb8;font-size:12px;margin-top:10px">A live effects rack for the microphone, played back through the speaker or headphones, with an echo canceller that subtracts what the rack is playing from what the mic hears. The reverb, plate, hall and delay come from <a style="color:#d9aa3f" href="https://github.com/vector-lab-tools/abliterator">Abliterator</a>.</div>
     <div style="color:#8d8c84;font-size:11px;margin-top:10px">GPL-3.0-or-later · <a style="color:#d9aa3f" href="https://github.com/dmberry/vector-rack">source</a></div>
-    <div style="margin-top:16px;font:700 9px var(--mono);letter-spacing:.12em;color:#6f7a99">IPHONE AUDIO SESSION</div>
-    <div class="seg" id="sess" style="margin-top:6px"><span>SESSION</span><button data-v="auto">Auto</button><button data-v="record">Play+Rec</button><button data-v="reroute">Reroute</button></div>
-    <div style="color:#8d8c84;font-size:11px;margin-top:6px">If there is no sound from the loudspeaker: play the Test Tone; try Output: Media element; try another Session. Each change restarts the audio.</div>
-    <div class="seg" id="outp" style="margin-top:8px"><span>OUTPUT</span><button data-v="direct">Direct</button><button data-v="element">Media element</button></div>
+    <div class="webonly" style="margin-top:16px;font:700 9px var(--mono);letter-spacing:.12em;color:#6f7a99">IPHONE AUDIO SESSION</div>
+    <div class="seg webonly" id="sess" style="margin-top:6px"><span>SESSION</span><button data-v="auto">Auto</button><button data-v="record">Play+Rec</button><button data-v="reroute">Reroute</button></div>
+    <div class="webonly" style="color:#8d8c84;font-size:11px;margin-top:6px">If there is no sound from the loudspeaker: play the Test Tone; try Output: Media element; try another Session. Each change restarts the audio.</div>
+    <div class="seg webonly" id="outp" style="margin-top:8px"><span>OUTPUT</span><button data-v="direct">Direct</button><button data-v="element">Media element</button></div>
     <div><button class="btn" id="tonebtn" style="margin-top:8px">TEST TONE · 440 Hz</button></div>
     <div id="afacts" style="font:500 10px var(--mono);color:#a7acb8;margin-top:10px;text-align:left;white-space:pre-wrap"></div>
     <button class="btn" style="margin-top:16px" id="aboutx">CLOSE</button></div>`;
@@ -418,6 +444,7 @@ tap($('about'), () => {
   const paintSess = () => { for (const b of $('sess').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === S.session); };
   for (const b of $('sess').querySelectorAll('button')) tap(b, async () => { S.session = b.dataset.v; save(); paintSess(); if (A.running) { await stop(); await start(); } facts(); });
   paintSess();
+  if (NATIVE) p.querySelectorAll('.webonly').forEach((e) => { e.style.display = 'none'; });
   const paintOut = () => { for (const b of $('outp').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === (S.out || 'direct')); };
   for (const b of $('outp').querySelectorAll('button')) tap(b, async () => { S.out = b.dataset.v; save(); paintOut(); if (A.running) { await stop(); await start(); } facts(); });
   paintOut();
@@ -441,5 +468,6 @@ tap($('tune'), () => {
   A.closeTuner = openTuner({ ctx: A.ctx, source: A.src, overlay: $('tuner'), onClose: () => { A.closeTuner = null; post({ type: 'cut', on: A.cut }); } });
 });
 
+if (NATIVE) { $('tune').hidden = true; if (S.aec.engine === 'safari') S.aec.engine = 'rack'; }
 buildMeters(); render(); paintTop(); requestAnimationFrame(frame);
 window.__vr = { S, A, render, TYPES };
