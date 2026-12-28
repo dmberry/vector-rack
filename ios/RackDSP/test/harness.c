@@ -90,7 +90,8 @@ static void send(Rack *r, const Msg *m) {
         }
         rack_cmd_chain(r, d, count);
     } else if (!strcmp(c, "aec")) rack_cmd_aec(r, (int)m->v[0], (int)m->v[1], m->v[2], m->v[3], m->v[4], m->v[5]);
-    else if (!strcmp(c, "monitor")) rack_cmd_monitor(r, (int)m->v[0]);
+    else if (!strcmp(c, "monitor")) { rack_cmd_monitor(r, (int)m->v[0]); rack_cmd_mute(r, m->ntok > 1 && m->v[1] != 0); }
+    else if (!strcmp(c, "lowcut")) rack_cmd_lowcut(r, m->v[0]);
     else if (!strcmp(c, "dry")) rack_cmd_dry(r, (int)m->v[0]);
     else if (!strcmp(c, "bypass")) rack_cmd_bypass(r, (int)m->v[0]);
     else if (!strcmp(c, "cut")) rack_cmd_cut(r, (int)m->v[0]);

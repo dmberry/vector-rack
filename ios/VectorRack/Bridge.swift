@@ -38,7 +38,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         case "monitor":
             speaker = (m["speaker"] as? Bool) ?? false
             if running { try? Session.route(speaker: speaker) }
-            if let r = rack { rack_cmd_monitor(r, speaker ? 1 : 0) }
+            if let r = rack { rack_cmd_monitor(r, speaker ? 1 : 0); rack_cmd_mute(r, b("mute")) }
         case "chain": if let r = rack { sendChain(r, m["chain"] as? [[String: Any]] ?? []) }
         case "aec":
             if let r = rack {
@@ -52,6 +52,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         case "measure": if let r = rack { rack_cmd_measure(r) }
         case "tone": if let r = rack { rack_cmd_tone(r) }
         case "gain": if let r = rack { rack_cmd_gain(r, d("in")) }
+        case "lowcut": if let r = rack { rack_cmd_lowcut(r, d("hz")) }
         default: break
         }
     }

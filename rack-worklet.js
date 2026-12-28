@@ -523,7 +523,8 @@ class RackProcessor extends Base {
     this.slots = [];
     this.aec = new AEC(this.sr);
     this.inGain = Math.pow(10, 18 / 20);
-    this.engine = 'rack'; this.aecOn = true; this.speaker = false; this.dry = false;
+    this.engine = 'rack'; this.aecOn = true; this.speaker = false; this.dry = false; this.mute = false;
+    this.lc = { tgt: 0, cur: 0, b0: 1, b1: 0, b2: 0, a1: 0, a2: 0, z1: 0, z2: 0 };   // low cut: 0 is off
     this.a = [0, 1, 2, 3].map(() => new Float64Array(N));
     this.e = new Float64Array(N); this.D = new Float64Array(N);
     this.lim = 1; this.rel = 1 - Math.exp(-1 / (0.15 * this.sr));
@@ -542,7 +543,7 @@ class RackProcessor extends Base {
       const D = Math.max(0, Math.round(d.path / 1000 * this.sr));
       if (D !== this.aec.D) { this.aec.D = D; this.aec.reset(); this.aec.learn = Math.round(1.5 * this.sr); }
     } else if (d.type === 'monitor') {
-      const was = this.speaker; this.speaker = d.speaker;
+      const was = this.speaker; this.speaker = d.speaker; this.mute = !!d.mute;
       if (this.speaker && !was) this.aec.learn = Math.round(1.5 * this.sr);
     } else if (d.type === 'dry') this.dry = d.on;
     else if (d.type === 'bypass') this.bypass = d.on;
@@ -552,6 +553,25 @@ class RackProcessor extends Base {
     else if (d.type === 'measure') this.startMeasure();
     else if (d.type === 'gain') this.inGain = Math.pow(10, d.in / 20);
     else if (d.type === 'tone') this.tone = Math.round(2 * this.sr);
+    else if (d.type === 'lowcut') this.lc.tgt = d.hz > 0 ? Math.min(300, Math.max(20, d.hz)) : 0;
+  }
+  // low cut: a 12 dB/octave Butterworth high-pass on the mic, after the canceller and before the chain.
+  // The cutoff glides a quarter of the way to its target each block; turned off, it glides to 20 Hz, where the
+  // filter is close to transparent, and then drops out.
+  lowcut(x, n) {
+    const f = this.lc, aim = f.tgt > 0 ? f.tgt : 20;
+    if (f.cur === 0) { if (f.tgt === 0) return; f.cur = 20; f.z1 = 0; f.z2 = 0; f.set = 0; }
+    if (f.cur !== aim) {
+      f.cur = Math.abs(aim - f.cur) < 0.01 ? aim : f.cur + (aim - f.cur) * 0.25;
+      if (f.tgt === 0 && f.cur === 20) { f.cur = 0; return; }
+    }
+    if (f.set !== f.cur) {
+      const w = 2 * Math.PI * f.cur / this.sr, c = Math.cos(w), al = Math.sin(w) * 0.7071067811865476, a0 = 1 + al;
+      f.b0 = (1 + c) / 2 / a0; f.b1 = -(1 + c) / a0; f.b2 = f.b0; f.a1 = -2 * c / a0; f.a2 = (1 - al) / a0; f.set = f.cur;
+    }
+    let z1 = f.z1, z2 = f.z2;
+    for (let i = 0; i < n; i++) { const v = x[i], y = f.b0 * v + z1; z1 = f.b1 * v - f.a1 * y + z2; z2 = f.b2 * v - f.a2 * y; x[i] = y; }
+    f.z1 = z1; f.z2 = z2;
   }
   startMeasure() {                                             // three chirps, 0.4 s apart; the mic is recorded for 1.4 s
     const sr = this.sr, len = Math.round(0.01 * sr), burst = new Float32Array(len);
@@ -571,6 +591,7 @@ class RackProcessor extends Base {
     const cancel = this.speaker && this.engine === 'rack' && this.aecOn;
     const e = this.e;
     if (cancel) this.aec.process(m, e, n); else e.set(m.subarray(0, n));
+    this.lowcut(e, n);
     // the chain (Bypass skips it and passes the mic, or the canceller's output, straight through)
     const xL = this.a[1], xR = this.a[2];
     xL.set(e.subarray(0, n)); xR.set(e.subarray(0, n));
@@ -612,6 +633,7 @@ class RackProcessor extends Base {
         L.fill(0, 0, n); R.fill(0, 0, n);
         const a = this.aec; a.reset(); a.ref.clear(); a.xt.fill(0); a.g = 1; a.Pm = a.Po = 0;
         for (const s of this.slots) s.fx.clear();
+        this.lc.z1 = 0; this.lc.z2 = 0;
         this.lim = 1; if (this.gw) { this.gw.pk = 0; this.gw.ss = 0; }
       }
     }
@@ -629,7 +651,8 @@ class RackProcessor extends Base {
     }
     if (!this.cut && this.hot > 0.5 * this.sr) { this.cut = true; this.port.postMessage({ type: 'autocut' }); }
     // Cut fades the output to silence over 5 ms
-    const ct = this.cut ? 0 : 1, cs = 1 / (0.005 * this.sr);
+    // with the output set to none the same fade holds it silent, except for a measurement or the test tone
+    const ct = this.cut || (this.mute && !this.meas && !(this.tone > 0)) ? 0 : 1, cs = 1 / (0.005 * this.sr);
     if (this.cg === undefined) this.cg = 1;
     // a safety limiter at -0.45 dBFS: instant attack, 150 ms release
     let pl = 0, pr = 0;

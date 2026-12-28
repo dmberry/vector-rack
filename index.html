@@ -16,16 +16,16 @@
   <div class="row">
     <button class="play" id="play" aria-label="Start">▶</button>
     <div class="title">VECTOR RACK</div>
+    <button class="btn" id="about" aria-label="About and settings">ⓘ</button>
     <span style="flex:1"></span>
     <button class="btn" id="bypass">BYPASS</button>
     <button class="btn cut" id="cut">CUT</button>
   </div>
   <div class="row">
-    <div class="seg" id="monitor"><span>MONITOR</span><button data-v="phones">Phones</button><button data-v="speaker">Speaker</button></div>
+    <div class="seg icons" id="monitor"><span>OUT</span><button data-v="none" aria-label="Output off"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg></button><button data-v="phones" aria-label="Headphones"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg></button><button data-v="speaker" aria-label="Speaker"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 8.5a5 5 0 0 1 0 7M19 5.5a9 9 0 0 1 0 13"/></svg></button></div>
     <span style="flex:1"></span>
-    <button class="btn" id="lowcpu">LOW CPU</button>
+    <div id="lowcut"></div>
     <button class="btn" id="tune">TUNE</button>
-    <button class="btn" id="about">ⓘ</button>
   </div>
   <div class="latbar">
     <div class="big"><span class="lk">ROUND TRIP</span><b id="rt">—</b><span class="u">ms</span><span class="src" id="rtsrc">not measured</span></div>

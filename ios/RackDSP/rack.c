@@ -766,7 +766,7 @@ static void aec_process(AEC *A, const double *m, double *out, int n) {
 
 // ---- SPSC rings ----
 
-enum { CMD_CHAIN = 1, CMD_AEC, CMD_MONITOR, CMD_DRY, CMD_BYPASS, CMD_CUT, CMD_LOWCPU, CMD_LEARN, CMD_MEASURE, CMD_GAIN, CMD_TONE };
+enum { CMD_CHAIN = 1, CMD_AEC, CMD_MONITOR, CMD_DRY, CMD_BYPASS, CMD_CUT, CMD_LOWCPU, CMD_LEARN, CMD_MEASURE, CMD_GAIN, CMD_TONE, CMD_MUTE, CMD_LOWCUT };
 
 typedef struct {
     int32_t type, count, i0, i1;
@@ -785,7 +785,8 @@ struct Rack {
     int order[RACK_MAX_SLOTS], nslots;
     AEC aec;
     double inGain;
-    int engine_rack, aecOn, speaker, dry, bypass, cut, lowcpu;
+    int engine_rack, aecOn, speaker, dry, bypass, cut, lowcpu, mute;
+    double lc_tgt, lc_cur, lc_set, lc_b0, lc_b1, lc_b2, lc_a1, lc_a2, lc_z1, lc_z2;   // low cut: 0 is off
     double tail;
     double a0[N], a1[N], a2[N], a3[N], yR[N], e[N], D[N];
     double lim, rel;
@@ -924,6 +925,8 @@ static void apply_cmd(Rack *r, const RackCmd *c) {
     case CMD_MEASURE: r->meas_on = 1; r->meas_i = 0; break;
     case CMD_GAIN: r->inGain = m_pow(10, c->d[0] / 20); break;
     case CMD_TONE: r->tone = (int)jround(2 * r->sr); break;
+    case CMD_MUTE: r->mute = c->i0; break;
+    case CMD_LOWCUT: r->lc_tgt = c->d[0] > 0 ? jmin(300, jmax(20, c->d[0])) : 0; break;
     default: break;
     }
 }
@@ -948,6 +951,25 @@ static inline double rnd(Rack *r) {
     return r->noise / 2147483648.0;
 }
 
+// low cut: a 12 dB/octave Butterworth high-pass on the mic, after the canceller and before the chain.
+// The cutoff glides a quarter of the way to its target each block; turned off, it glides to 20 Hz, where the
+// filter is close to transparent, and then drops out. (RackProcessor.lowcut)
+static void lowcut(Rack *r, double *x, int n) {
+    const double aim = r->lc_tgt > 0 ? r->lc_tgt : 20;
+    if (r->lc_cur == 0) { if (r->lc_tgt == 0) return; r->lc_cur = 20; r->lc_z1 = 0; r->lc_z2 = 0; r->lc_set = 0; }
+    if (r->lc_cur != aim) {
+        r->lc_cur = fabs(aim - r->lc_cur) < 0.01 ? aim : r->lc_cur + (aim - r->lc_cur) * 0.25;
+        if (r->lc_tgt == 0 && r->lc_cur == 20) { r->lc_cur = 0; return; }
+    }
+    if (r->lc_set != r->lc_cur) {
+        const double w = 2 * PI * r->lc_cur / r->sr, c = m_cos(w), al = m_sin(w) * 0.7071067811865476, a0 = 1 + al;
+        r->lc_b0 = (1 + c) / 2 / a0; r->lc_b1 = -(1 + c) / a0; r->lc_b2 = r->lc_b0; r->lc_a1 = -2 * c / a0; r->lc_a2 = (1 - al) / a0; r->lc_set = r->lc_cur;
+    }
+    double z1 = r->lc_z1, z2 = r->lc_z2;
+    for (int i = 0; i < n; i++) { const double v = x[i], y = r->lc_b0 * v + z1; z1 = r->lc_b1 * v - r->lc_a1 * y + z2; z2 = r->lc_b2 * v - r->lc_a2 * y; x[i] = y; }
+    r->lc_z1 = z1; r->lc_z2 = z2;
+}
+
 // RackProcessor.process for one block of N
 static void rack_block(Rack *r, const float *inp, float *oL, float *oR) {
     const int n = N;
@@ -960,6 +982,7 @@ static void rack_block(Rack *r, const float *inp, float *oL, float *oR) {
     const int cancel = r->speaker && r->engine_rack && r->aecOn;
     double *e = r->e;
     if (cancel) aec_process(A, m, e, n); else memcpy(e, m, sizeof(double) * n);
+    lowcut(r, e, n);
     // the chain
     memcpy(r->a1, e, sizeof(double) * n); memcpy(r->a2, e, sizeof(double) * n);
     double *D = r->D;
@@ -1007,6 +1030,7 @@ static void rack_block(Rack *r, const float *inp, float *oL, float *oR) {
             memset(A->xt, 0, sizeof A->xt); A->g = 1; A->Pm = A->Po = 0;
             for (int j = 0; j < r->nslots; j++) fx_clear(&r->store[r->order[j]].fx);
             r->lim = 1; r->gw_pk = 0; r->gw_ss = 0;
+            r->lc_z1 = 0; r->lc_z2 = 0;
         }
     }
     // feedback guard: howl-round is loud and close to a sine (peak over RMS near 1.41). Measured over
@@ -1021,7 +1045,8 @@ static void rack_block(Rack *r, const float *inp, float *oL, float *oR) {
     }
     if (!r->cut && r->hot > 0.5 * r->sr) { r->cut = 1; atomic_fetch_add_explicit(&r->autocuts, 1, memory_order_release); }
     // Cut fades the output to silence over 5 ms; a safety limiter at -0.45 dBFS, instant attack, 150 ms release
-    const double ct = r->cut ? 0 : 1, cs = 1 / (0.005 * r->sr);
+    // with the output set to none the same fade holds it silent, except for a measurement or the test tone
+    const double ct = r->cut || (r->mute && !r->meas_on && !(r->tone > 0)) ? 0 : 1, cs = 1 / (0.005 * r->sr);
     double pl = 0, pr = 0;
     for (int i = 0; i < n; i++) {
         if (r->cg != ct) r->cg = ct > r->cg ? jmin(1, r->cg + cs) : jmax(0, r->cg - cs);
@@ -1101,6 +1126,8 @@ int rack_cmd_learn(Rack *r) { return simple(r, CMD_LEARN, 0, 0); }
 int rack_cmd_measure(Rack *r) { return simple(r, CMD_MEASURE, 0, 0); }
 int rack_cmd_gain(Rack *r, double in_db) { return simple(r, CMD_GAIN, 0, in_db); }
 int rack_cmd_tone(Rack *r) { return simple(r, CMD_TONE, 0, 0); }
+int rack_cmd_mute(Rack *r, int on) { return simple(r, CMD_MUTE, on != 0, 0); }
+int rack_cmd_lowcut(Rack *r, double hz) { return simple(r, CMD_LOWCUT, 0, hz); }
 
 // ---- results ----
 

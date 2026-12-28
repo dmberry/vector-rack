@@ -67,7 +67,8 @@ function line(b, d) {
   switch (d.type) {
     case 'chain': return `msg ${b} chain ${d.chain.length} ` + d.chain.map((c) => `${c.id} ${TYPE_IDX[c.type]} ${c.on ? 1 : 0} ${TYPES[c.type].length} ` + TYPES[c.type].map(([k]) => String(c.params[k])).join(' ')).join(' ');
     case 'aec': return `msg ${b} aec ${d.engine === 'rack' ? 1 : 0} ${d.on ? 1 : 0} ${d.strength} ${d.suppress} ${d.tail} ${d.path}`;
-    case 'monitor': return `msg ${b} monitor ${d.speaker ? 1 : 0}`;
+    case 'monitor': return `msg ${b} monitor ${d.speaker ? 1 : 0} ${d.mute ? 1 : 0}`;
+    case 'lowcut': return `msg ${b} lowcut ${d.hz}`;
     case 'dry': case 'bypass': case 'cut': case 'lowcpu': return `msg ${b} ${d.type} ${d.on ? 1 : 0}`;
     case 'gain': return `msg ${b} gain ${d.in}`;
     default: return `msg ${b} ${d.type}`;
@@ -161,6 +162,15 @@ add('autocut_tone', 4.5, sine(len(4.5), 523.25, 0.2), [
   [sec(1.5), { type: 'cut', on: false }],
   [sec(3), { type: 'tone' }],
   [sec(4), { type: 'tone' }],
+]);
+add('lowcut_mute', 5.5, music(len(5.5), 21, 0.06), [
+  [0, { type: 'chain', chain: [slot(1, 'plate', true, { mix: 1 })] }],
+  [sec(0.5), { type: 'lowcut', hz: 150 }],
+  [sec(1.5), { type: 'lowcut', hz: 300 }],
+  [sec(2.0), { type: 'monitor', speaker: false, mute: true }],
+  [sec(2.3), { type: 'tone' }],
+  [sec(4.4), { type: 'monitor', speaker: false, mute: false }],
+  [sec(4.5), { type: 'lowcut', hz: 0 }],
 ]);
 {
   const lag = 400, taps = roomTaps(48, 77, 0.03);

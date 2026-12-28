@@ -119,6 +119,8 @@ int rack_cmd_learn(Rack *rack);                  // reset the canceller and lear
 int rack_cmd_measure(Rack *rack);                // three chirps, mic recorded for 1.4 s
 int rack_cmd_gain(Rack *rack, double in_db);     // input gain in dB (default +18)
 int rack_cmd_tone(Rack *rack);                   // 440 Hz at -12 dBFS for 2 s
+int rack_cmd_mute(Rack *rack, int on);           // 1 holds the output silent (output: none), except a measurement or the tone
+int rack_cmd_lowcut(Rack *rack, double hz);      // high-pass on the mic, 20-300 Hz; 0 is off
 
 // ---- results (one reader thread) ----
 
