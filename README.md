@@ -1,7 +1,7 @@
 # Vector Rack
 
 **Author:** David M. Berry
-**Version:** 0.1.7
+**Version:** 0.1.8
 **Licence:** GPL-3.0-or-later
 **Live:** https://dmberry.github.io/vector-rack/
 

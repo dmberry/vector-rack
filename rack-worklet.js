@@ -603,12 +603,18 @@ class RackProcessor extends Base {
       for (let i = 0; i < n; i++) { const v = 0.25 * Math.sin(2 * Math.PI * 440 * (this.toneT = (this.toneT || 0) + 1) / this.sr); L[i] = v; R[i] = v; }
       this.tone -= n; this.cut = false; this.hot = 0;
     }
-    // feedback guard: howl-round is loud and close to a sine (peak over RMS near 1.41; voice and
-    // instruments run 3 or more). Loud and sine-like for 0.5 s with few breaks cuts the output.
-    let pk = 0, ss = 0;
-    for (let i = 0; i < n; i++) { const v = 0.5 * (L[i] + R[i]); ss += v * v; if (Math.abs(v) > pk) pk = Math.abs(v); }
-    const rms = Math.sqrt(ss / n), hot = pk > 0.5 && rms > 0 && pk / rms < 1.8;
-    this.hot = hot ? (this.hot || 0) + n : Math.max(0, (this.hot || 0) - 2 * n);
+    // feedback guard: howl-round is loud and close to a sine, peak over RMS near 1.41, while voice,
+    // instruments and reverb tails run above 2. Measured over 16 blocks (43 ms at 48 kHz), long enough
+    // that low-frequency sound does not look like a sine. Loud and sine-like for 0.5 s cuts the output.
+    this.gw = this.gw || { pk: 0, ss: 0, n: 0 };
+    const gw = this.gw;
+    for (let i = 0; i < n; i++) { const v = 0.5 * (L[i] + R[i]); gw.ss += v * v; if (Math.abs(v) > gw.pk) gw.pk = Math.abs(v); }
+    gw.n += n;
+    if (gw.n >= 16 * N) {
+      const rms = Math.sqrt(gw.ss / gw.n), hot = gw.pk > 0.5 && rms > 0 && gw.pk / rms < 1.6;
+      this.hot = hot ? (this.hot || 0) + gw.n : Math.max(0, (this.hot || 0) - 2 * gw.n);
+      gw.pk = 0; gw.ss = 0; gw.n = 0;
+    }
     if (!this.cut && this.hot > 0.5 * this.sr) { this.cut = true; this.port.postMessage({ type: 'autocut' }); }
     // Cut fades the output to silence over 5 ms
     const ct = this.cut ? 0 : 1, cs = 1 / (0.005 * this.sr);
