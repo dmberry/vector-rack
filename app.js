@@ -2,7 +2,8 @@
 import { PRESETS } from './presets.js';
 import { openTuner } from './tuner.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
@@ -23,13 +24,14 @@ function initial() {
   return {
     chain: [fresh('plate'), fresh('delay')],
     aec: { engine: 'rack', on: true, strength: 0.5, tail: 80, path: 0, suppress: 0.6, auto: true },
-    monitor: 'phones', dry: false, measured: null, session: 'auto', v: 2,
+    monitor: 'speaker', dry: false, measured: null, session: 'record', v: 3,
   };
 }
 let S;
 try { S = JSON.parse(localStorage.getItem('vector-rack')) || initial(); } catch { S = initial(); }
 if (!S.chain || !S.aec) S = initial();
-if (S.v !== 2) { S.chain.forEach((c) => { c.params.mix = 1; }); S.session = S.session || 'auto'; S.v = 2; }   // 0.1.2: every Mix at 100%
+if (!(S.v >= 2)) { S.chain.forEach((c) => { c.params.mix = 1; }); S.session = S.session || 'auto'; S.v = 2; }   // 0.1.2: every Mix at 100%
+if (S.v === 2) { S.session = 'record'; S.v = 3; }   // 0.2.1: play-and-record set before the mic opens
 const save = () => { try { localStorage.setItem('vector-rack', JSON.stringify(S)); } catch {} };
 
 const $ = (id) => document.getElementById(id);
@@ -66,21 +68,19 @@ async function start() {
     A.running = true; sendAll(); status(''); paintTop(); return;
   }
   try {
+    // On iOS, opening the mic switches Safari's session to play-and-record (voice-chat volume, WebKit bugs 218012, 236219).
+    // 'record' sets that type before the mic opens, as the WebKit developers advise, so the session does not change under the
+    // context. 'auto' leaves it to Safari. 'reroute' is a sequence reported to move the output back to the loudspeaker.
     const as = navigator.audioSession;
-    if (as) { try { as.type = 'auto'; } catch {} }
+    if (as) { try { as.type = S.session === 'auto' ? 'auto' : 'play-and-record'; } catch {} }
     const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 0, sampleRate: 48000 });
     await ctx.audioWorklet.addModule('rack-worklet.js?v=' + VERSION);
     const node = new AudioWorkletNode(ctx, 'rack', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
     node.port.onmessage = (ev) => onMsg(ev.data);
     A.ctx = ctx; A.node = node;
     A.stream = await getMic();
-    // iOS may move the output to the earpiece once the mic opens (WebKit bugs 218012, 282939, 326286).
-    // 'auto' leaves the session to Safari; the other two are sequences reported to move it back to the speaker.
-    if (as) {
-      try {
-        if (S.session === 'record') as.type = 'play-and-record';
-        else if (S.session === 'reroute') { as.type = 'play-and-record'; await new Promise((r) => setTimeout(r, 150)); as.type = 'playback'; await new Promise((r) => setTimeout(r, 150)); as.type = 'auto'; }
-      } catch {}
+    if (as && S.session === 'reroute') {
+      try { await new Promise((r) => setTimeout(r, 150)); as.type = 'playback'; await new Promise((r) => setTimeout(r, 150)); as.type = 'play-and-record'; } catch {}
     }
     A.src = ctx.createMediaStreamSource(A.stream);
     A.src.connect(node);
@@ -91,11 +91,14 @@ async function start() {
       await A.el.play();
     } else node.connect(ctx.destination);
     await ctx.resume();
+    // A context made before the mic opened keeps the low output level on iOS until it is suspended and resumed
+    // while the mic is open (WebKit bug 218012, comment 5).
+    if (IOS) { await ctx.suspend(); await ctx.resume(); }
     A.running = true;
     sendChain(); sendAec();
     post({ type: 'monitor', speaker: S.monitor === 'speaker' }); post({ type: 'dry', on: S.dry });
     post({ type: 'bypass', on: A.bypass }); post({ type: 'cut', on: A.cut }); post({ type: 'lowcpu', on: !!S.lowcpu });
-    status('');
+    status(IOS && S.monitor === 'speaker' ? 'Quiet? Press volume up now: with the mic open, Safari uses the call volume, which is set separately.' : '');
   } catch (e) {
     status(e && e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in Settings, Safari, Microphone.' : 'Could not start audio: ' + (e && e.message || e));
     stop();
@@ -109,6 +112,7 @@ async function stop() {
   if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
   if (A.el) { try { A.el.pause(); } catch {} A.el.srcObject = null; A.el = null; }
   if (A.ctx) try { await A.ctx.close(); } catch {}
+  if (navigator.audioSession) try { navigator.audioSession.type = 'auto'; } catch {}
   A.ctx = A.node = A.stream = A.src = null;
   paintTop();
 }
