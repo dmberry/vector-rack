@@ -1,15 +1,15 @@
 // Vector Rack: the page. Copyright (C) 2026 David M. Berry. SPDX-License-Identifier: GPL-3.0-or-later
 import { PRESETS } from './presets.js';
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.1.2';
 const MAX_FX = 8;
 
 // [key, label, low, high, default, scale, unit], as Abliterator's postfx.TYPES
 export const TYPES = {
-  reverb: { label: 'Reverb', params: [['size', 'Decay', 0.3, 20, 4, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mix', 'Mix', 0, 1, 0.3, 'lin', '']] },
-  plate: { label: 'Plate', params: [['decay', 'Decay', 0.2, 20, 2.5, 'log', 's'], ['size', 'Size', 0.5, 2, 1, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 10, 'lin', 'ms'], ['damp', 'Damp', 0, 1, 0.3, 'lin', ''], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
-  hall: { label: 'Hall', params: [['size', 'Decay', 0.3, 20, 3, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
-  delay: { label: 'Delay', params: [['time', 'Time', 20, 1500, 375, 'log', 'ms'], ['feedback', 'Feedback', 0, 0.95, 0.4, 'lin', ''], ['damp', 'Damp', 0, 1, 0.4, 'lin', ''], ['mix', 'Mix', 0, 1, 0.3, 'lin', ''], ['pingpong', 'Ping-pong', 0, 1, 1, 'toggle', '']] },
+  reverb: { label: 'Reverb', params: [['size', 'Decay', 0.3, 20, 4, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mix', 'Mix', 0, 1, 1, 'lin', '']] },
+  plate: { label: 'Plate', params: [['decay', 'Decay', 0.2, 20, 2.5, 'log', 's'], ['size', 'Size', 0.5, 2, 1, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 10, 'lin', 'ms'], ['damp', 'Damp', 0, 1, 0.3, 'lin', ''], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 1, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
+  hall: { label: 'Hall', params: [['size', 'Decay', 0.3, 20, 3, 'log', 's'], ['damp', 'Damp', 0, 1, 0.5, 'lin', ''], ['predelay', 'Pre-delay', 0, 200, 20, 'lin', 'ms'], ['mod', 'Mod', 0, 1, 0.5, 'lin', ''], ['mix', 'Mix', 0, 1, 1, 'lin', ''], ['colour', 'Colour', 0, 2, 0, 'choice:2020s,1980s,1970s', '']] },
+  delay: { label: 'Delay', params: [['time', 'Time', 20, 1500, 375, 'log', 'ms'], ['feedback', 'Feedback', 0, 0.95, 0.4, 'lin', ''], ['damp', 'Damp', 0, 1, 0.4, 'lin', ''], ['mix', 'Mix', 0, 1, 1, 'lin', ''], ['pingpong', 'Ping-pong', 0, 1, 1, 'toggle', '']] },
 };
 const AEC_PARAMS = [['strength', 'Strength', 0, 1, 0.5, 'lin', ''], ['tail', 'Tail', 20, 200, 80, 'lin', 'ms'], ['path', 'Path delay', 0, 150, 0, 'lin', 'ms'], ['suppress', 'Suppress', 0, 1, 0.6, 'lin', '']];
 const COLOURS = ['#d6453d', '#3a78d8', '#e3b23c'];
@@ -20,14 +20,15 @@ const fresh = (type, params) => ({ id: `f${Date.now().toString(36)}${uid++}`, ty
 
 function initial() {
   return {
-    chain: [fresh('plate', { mix: 0.6 }), fresh('delay', { mix: 0.25 })],
+    chain: [fresh('plate'), fresh('delay')],
     aec: { engine: 'rack', on: true, strength: 0.5, tail: 80, path: 0, suppress: 0.6, auto: true },
-    monitor: 'phones', dry: false, measured: null,
+    monitor: 'phones', dry: false, measured: null, session: 'auto', v: 2,
   };
 }
 let S;
 try { S = JSON.parse(localStorage.getItem('vector-rack')) || initial(); } catch { S = initial(); }
 if (!S.chain || !S.aec) S = initial();
+if (S.v !== 2) { S.chain.forEach((c) => { c.params.mix = 1; }); S.session = S.session || 'auto'; S.v = 2; }   // 0.1.2: every Mix at 100%
 const save = () => { try { localStorage.setItem('vector-rack', JSON.stringify(S)); } catch {} };
 
 const $ = (id) => document.getElementById(id);
@@ -46,13 +47,22 @@ async function getMic() {
 }
 async function start() {
   try {
-    if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch {} }
+    const as = navigator.audioSession;
+    if (as) { try { as.type = 'auto'; } catch {} }
     const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 0, sampleRate: 48000 });
     await ctx.audioWorklet.addModule('rack-worklet.js?v=' + VERSION);
     const node = new AudioWorkletNode(ctx, 'rack', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
     node.port.onmessage = (ev) => onMsg(ev.data);
     A.ctx = ctx; A.node = node;
     A.stream = await getMic();
+    // iOS may move the output to the earpiece once the mic opens (WebKit bugs 218012, 282939, 326286).
+    // 'auto' leaves the session to Safari; the other two are sequences reported to move it back to the speaker.
+    if (as) {
+      try {
+        if (S.session === 'record') as.type = 'play-and-record';
+        else if (S.session === 'reroute') { as.type = 'play-and-record'; await new Promise((r) => setTimeout(r, 150)); as.type = 'playback'; await new Promise((r) => setTimeout(r, 150)); as.type = 'auto'; }
+      } catch {}
+    }
     A.src = ctx.createMediaStreamSource(A.stream);
     A.src.connect(node); node.connect(ctx.destination);
     await ctx.resume();
@@ -257,7 +267,7 @@ function card(c, i) {
   const led = el('button', 'led'); led.setAttribute('aria-label', c.on ? 'Bypass this effect' : 'Turn this effect on');
   tap(led, () => { c.on = !c.on; changed(true); });
   const pre = el('button', 'pre', '▾'); pre.setAttribute('aria-label', 'Presets');
-  tap(pre, () => menu(pre, [{ head: T.label.toUpperCase() + ' PRESETS' }, { label: 'Default', fn: () => { c.params = defaults(c.type); changed(true); } }, ...(PRESETS[c.type] || []).map((p) => ({ label: p.name, tip: p.tip, fn: () => { c.params = { ...defaults(c.type), ...p.params }; changed(true); } }))]));
+  tap(pre, () => menu(pre, [{ head: T.label.toUpperCase() + ' PRESETS' }, { label: 'Default', fn: () => { c.params = defaults(c.type); changed(true); } }, ...(PRESETS[c.type] || []).map((p) => ({ label: p.name, tip: p.tip, fn: () => { c.params = { ...defaults(c.type), ...p.params, mix: 1 }; changed(true); } }))]));
   const x = el('button', 'x', '✕'); x.setAttribute('aria-label', 'Remove');
   tap(x, () => { S.chain = S.chain.filter((d) => d !== c); changed(true); });
   sh.append(grip, led, el('span', 'nm', T.label.toUpperCase()), el('span', 'no', String(i + 1)), el('span', 'sp'), pre, x);
@@ -383,9 +393,27 @@ tap($('about'), () => {
     <div>by <b>David M. Berry</b></div>
     <div style="color:#a7acb8;font-size:12px;margin-top:10px">A live effects rack for the microphone, played back through the speaker or headphones, with an echo canceller that subtracts what the rack is playing from what the mic hears. The reverb, plate, hall and delay come from <a style="color:#d9aa3f" href="https://github.com/vector-lab-tools/abliterator">Abliterator</a>.</div>
     <div style="color:#8d8c84;font-size:11px;margin-top:10px">GPL-3.0-or-later · <a style="color:#d9aa3f" href="https://github.com/dmberry/vector-rack">source</a></div>
+    <div style="margin-top:16px;font:700 9px var(--mono);letter-spacing:.12em;color:#6f7a99">IPHONE AUDIO SESSION</div>
+    <div class="seg" id="sess" style="margin-top:6px"><span>SESSION</span><button data-v="auto">Auto</button><button data-v="record">Play+Rec</button><button data-v="reroute">Reroute</button></div>
+    <div style="color:#8d8c84;font-size:11px;margin-top:6px">If the sound comes from the earpiece (a phone icon in the status bar), try another session. It applies the next time you tap ▶.</div>
+    <div id="afacts" style="font:500 10px var(--mono);color:#a7acb8;margin-top:10px;text-align:left;white-space:pre-wrap"></div>
     <button class="btn" style="margin-top:16px" id="aboutx">CLOSE</button></div>`;
   p.classList.add('open');
   tap($('aboutx'), () => p.classList.remove('open'));
+  const paintSess = () => { for (const b of $('sess').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === S.session); };
+  for (const b of $('sess').querySelectorAll('button')) tap(b, async () => { S.session = b.dataset.v; save(); paintSess(); if (A.running) { await stop(); await start(); } facts(); });
+  paintSess();
+  const facts = () => {
+    const as = navigator.audioSession, c = A.ctx, tr = A.stream && A.stream.getAudioTracks()[0], st = tr && tr.getSettings ? tr.getSettings() : {};
+    $('afacts').textContent = [
+      `audioSession: ${as ? as.type + (as.state ? ' · ' + as.state : '') : 'not supported'}`,
+      `context: ${c ? c.state + ' · ' + c.sampleRate + ' Hz' : 'not started'}`,
+      c ? `baseLatency ${c.baseLatency !== undefined ? (c.baseLatency * 1000).toFixed(1) + ' ms' : '—'} · outputLatency ${c.outputLatency ? (c.outputLatency * 1000).toFixed(1) + ' ms' : '—'}` : '',
+      tr ? `mic: echoCancellation ${st.echoCancellation} · ${st.sampleRate || '?'} Hz · latency ${st.latency !== undefined ? (st.latency * 1000).toFixed(1) + ' ms' : '—'}` : '',
+      navigator.userAgent.match(/OS [\d_]+/) ? 'iOS ' + navigator.userAgent.match(/OS ([\d_]+)/)[1].replace(/_/g, '.') : '',
+    ].filter(Boolean).join('\n');
+  };
+  facts();
 });
 $('tune').hidden = true;                                       // the tuner is not built yet
 
